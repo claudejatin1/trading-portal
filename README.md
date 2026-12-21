@@ -13,6 +13,7 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
 - **Chart**: Vela workspace with drawing tools, indicators and the custom Pine Script editor.
   Candles load from Delta's REST history and update live from the `candlestick_<res>` socket.
 - **Recent trades**: Delta's `all_trades` WebSocket channel. Click a trade to use its price in the
+  order ticket.
 - **Paper trading**: market, limit and stop orders with leverage, TP/SL, isolated margin, fees
   and liquidation, filled against live Delta prices. Positions, orders and TP/SL show on the
   chart as draggable lines. Account state is kept in the browser (localStorage).
