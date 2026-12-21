@@ -127,12 +127,19 @@ function dedupeSorted(bars: Bar[]): Bar[] {
  * - markets from `GET {base}/v2/products?contract_types=perpetual_futures`
  * - candles from `GET {base}/v2/history/candles?resolution&symbol&start&end` (seconds)
  *
- * `baseUrl` is the ChartBE proxy's `/delta` prefix (or Delta's API host directly).
+ * Bases: Delta's API host, then the ChartBE proxy's `/delta` prefix as a backup.
  */
 export class DeltaProvider implements DataProvider {
     private marketsPromise: Promise<DeltaMarket[]> | null = null;
 
-    constructor(private readonly baseUrl: string) {}
+    private readonly bases: string[];
+    /** Index of the base that answered last; tried first next time. */
+    private preferred = 0;
+
+    /** `baseUrls` in order of preference, e.g. Delta's own API, then the ChartBE proxy as a backup. */
+    constructor(baseUrls: string | string[]) {
+        this.bases = (Array.isArray(baseUrls) ? baseUrls : [baseUrls]).map((b) => b.replace(/\/$/, ''));
+    }
 
     info(): ProviderInfo {
         return {
@@ -260,10 +267,23 @@ export class DeltaProvider implements DataProvider {
         };
     }
 
+    /** GET `path` from the preferred base; on a network error or 5xx, try the others in turn. */
     async get(path: string): Promise<unknown> {
-        const res = await fetch(this.baseUrl.replace(/\/$/, '') + path, { headers: { accept: 'application/json' } });
-        if (!res.ok) throw new Error(`HTTP ${res.status} on ${path}`);
-        return res.json();
+        let lastErr: unknown;
+        for (let i = 0; i < this.bases.length; i++) {
+            const idx = (this.preferred + i) % this.bases.length;
+            try {
+                const res = await fetch(this.bases[idx] + path, { headers: { accept: 'application/json' } });
+                if (res.status >= 500 || (res.status === 404 && i < this.bases.length - 1)) throw new Error(`HTTP ${res.status} on ${path}`);
+                if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} on ${path}`), { final: true });
+                this.preferred = idx;
+                return await res.json();
+            } catch (e) {
+                lastErr = e;
+                if ((e as { final?: boolean }).final) break;
+            }
+        }
+        throw lastErr;
     }
 }
 

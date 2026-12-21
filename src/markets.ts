@@ -56,7 +56,7 @@ export function parseTicker(t: Json, prev?: Ticker): Ticker | null {
 
 /**
  * Every tradable Delta Exchange India market with live tickers. Tickers load once over
- * REST (through ChartBE), then stream from the `v2/ticker` WebSocket channel; while the
+ * REST, then stream from the `v2/ticker` WebSocket channel; while the
  * socket is down they are re-polled over REST every few seconds.
  */
 export class MarketStore {
