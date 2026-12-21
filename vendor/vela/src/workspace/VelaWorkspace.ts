@@ -108,6 +108,9 @@ export interface VelaWorkspaceOptions extends Omit<VelaOptions, 'height'>, VelaS
      *  dormant in the pool). No `cells` entry is needed — the top-level chart
      *  options seed the single chart. */
     layout?: string | LayoutDefinition | false;
+    /** Local change: keep the topbar, drawing toolbar, bottom bar and side panels visible in
+     *  full screen (the host enlarges the shell). Default false: full screen hides them. */
+    fullscreenKeepsChrome?: boolean;
     /** Per-cell overrides of the top-level chart defaults, keyed by a FREE-FORM cell
      *  name — the name is the cell's durable IDENTITY (persistence, `sync` groups,
      *  `ws.cell(name)`), never its position: DECLARATION ORDER fills the layout's
@@ -247,10 +250,10 @@ const CSS = css`@layer vela.chrome {
 .vela-ws-grid[data-maximized='1'] .vela-cell[data-active='1']::after { display: none; }
 /* Full screen: the charts take the whole shell. The bars are hidden rather than removed, so
    leaving shows them exactly as they were. */
-.vela-workspace[data-fullscreen] > .vela-widget-topbar,
-.vela-workspace[data-fullscreen] > .vela-widget-bottombar,
-.vela-workspace[data-fullscreen] .vela-ws-toolbar,
-.vela-workspace[data-fullscreen] > .vela-ws-edge { display: none; }
+.vela-workspace[data-fullscreen='1'] > .vela-widget-topbar,
+.vela-workspace[data-fullscreen='1'] > .vela-widget-bottombar,
+.vela-workspace[data-fullscreen='1'] .vela-ws-toolbar,
+.vela-workspace[data-fullscreen='1'] > .vela-ws-edge { display: none; }
 /* Drop-target preview while a cell's drag handle is held: a dashed ring + the same
    soft wash the splitter hover uses, over the chart, inert to the pointer. */
 .vela-cell[data-drop-target='1']::before {
@@ -400,6 +403,7 @@ export class VelaWorkspace {
     /** Full screen: the bars hidden so the charts take the whole shell. TRANSIENT view
      *  state like {@link maximizedId} — never persisted. */
     private fullscreenOn = false;
+    private readonly keepChromeInFullscreen: boolean;
     /** The side panel full screen closed on the way in, reopened on the way out. */
     private fullscreenPanel: string | null = null;
     private fullscreenKeyOff: (() => void) | null = null;
@@ -628,6 +632,7 @@ export class VelaWorkspace {
         });
         // ── persistence boot: a SYNC storage restores before the first build (no flash
         // of defaults); an async adapter resolves later and late-applies via applyState.
+        this.keepChromeInFullscreen = opts.fullscreenKeepsChrome === true;
         this.persistKey = opts.persist === undefined || opts.persist === false ? null : opts.persist === true ? 'vela-workspace' : opts.persist;
         this.storage = opts.storage ?? localStorageAdapter();
         let boot: WorkspaceState | null = null;
@@ -1700,8 +1705,8 @@ export class VelaWorkspace {
             // Focus inside the shell may sit on a button about to hide with its bar, and keys
             // only reach the keymap from inside the shell. Focus elsewhere on the page stays.
             const focusInside = this.root.contains(doc.activeElement);
-            this.root.dataset.fullscreen = '1';
-            this.fullscreenPanel = this.dock.openId;
+            this.root.dataset.fullscreen = this.keepChromeInFullscreen ? 'chrome' : '1';
+            this.fullscreenPanel = this.keepChromeInFullscreen ? null : this.dock.openId;
             if (this.fullscreenPanel) this.dock.toggle(this.fullscreenPanel, false);
             doc.defaultView?.addEventListener('keydown', this.onFullscreenEscape, true);
             if (focusInside) this.refocusActive();

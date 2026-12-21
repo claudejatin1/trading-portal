@@ -105,6 +105,8 @@ async function boot(): Promise<void> {
 
     ws = new VelaWorkspace('#chart', {
         layout: false,
+        // Full screen keeps the toolbars, drawing tools and panels; the page enlarges the chart.
+        fullscreenKeepsChrome: true,
         symbol: active,
         timeframe: '15',
         theme: 'dark',

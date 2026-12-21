@@ -173,7 +173,7 @@ table.grid button:hover { border-color: var(--muted); }
 @keyframes toastIn { from { transform: translateY(8px); opacity: 0; } }
 
 /* ── chart full screen ───────────────────────────────────────────────── */
-body.chart-fullscreen .chart-wrap { position: fixed; inset: 0; z-index: 1500; height: auto; }
+body.chart-fullscreen .chart-wrap { position: fixed; inset: 0; z-index: 50; height: auto; }
 
 /* ── smaller screens ─────────────────────────────────────────────────── */
 @media (max-width: 1180px) {
