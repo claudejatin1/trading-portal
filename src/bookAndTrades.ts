@@ -50,7 +50,7 @@ function parseTrade(raw: Json): Trade | null {
 /**
  * Order book and recent trades panels for the selected market. Streams Delta's
  * `l2_orderbook` and `all_trades` channels; while the socket is quiet it polls REST
- * through ChartBE instead (if the proxy serves those routes).
+ * over REST instead.
  */
 export class BookAndTrades {
     private symbol = '';

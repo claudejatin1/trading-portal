@@ -12,7 +12,9 @@ import { installPineEditor } from './pineEditor';
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** ChartBE proxy (Delta Exchange India REST under /delta). `?api=` overrides it. */
+/** Delta Exchange India's REST API allows cross-origin browser calls, so it is used directly. */
+const DELTA_API = 'https://api.india.delta.exchange';
+/** Backup: the ChartBE proxy (Delta REST under /delta). `?api=` overrides it. */
 const apiBase = (
     new URLSearchParams(location.search).get('api') ||
     (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
@@ -22,7 +24,7 @@ const apiBase = (
 const FAV_KEY = 'trading-portal.favorites';
 const SYM_KEY = 'trading-portal.symbol';
 
-const delta = new DeltaProvider(apiBase + '/delta');
+const delta = new DeltaProvider([DELTA_API, apiBase + '/delta']);
 const store = new MarketStore(delta);
 
 // ── toasts + activity log ────────────────────────────────────────────────────────────
@@ -91,7 +93,7 @@ async function boot(): Promise<void> {
         await store.load();
     } catch (e) {
         setStatus('down', 'Offline');
-        $('#markets-list').innerHTML = `<div class="empty">Could not reach the market data API (${esc(e instanceof Error ? e.message : String(e))}). The free Render backend may be waking up, so try reloading in a minute.</div>`;
+        $('#markets-list').innerHTML = `<div class="empty">Could not reach the market data API (${esc(e instanceof Error ? e.message : String(e))}). Check your connection and reload.</div>`;
         return;
     }
     const hash = decodeURIComponent(location.hash.slice(1)).toUpperCase();

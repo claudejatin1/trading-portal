@@ -21,11 +21,12 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
 
 ## Data
 
-- REST goes through the ChartBE proxy (`https://chartbe.onrender.com/delta/...`) to avoid CORS.
-  Override with `?api=<url>` or `VITE_API_BASE_URL`.
+- REST calls go straight to `https://api.india.delta.exchange` (it allows cross-origin browser
+  requests). If a direct call fails, they retry through the ChartBE proxy
+  (`https://chartbe.onrender.com/delta/...`; override with `?api=<url>` or `VITE_API_BASE_URL`).
 - Live updates come straight from `wss://socket.india.delta.exchange` (WebSockets are not
   subject to CORS). If the socket can't connect, tickers, candles, book and trades fall back
-  to REST polling through ChartBE.
+  to REST polling.
 
 ## Develop
 
