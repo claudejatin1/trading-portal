@@ -38,6 +38,8 @@ input { font: inherit; color: var(--text); }
 .pair-stats div { display: flex; flex-direction: column; white-space: nowrap; }
 .pair-stats dt { color: var(--muted); font-size: 11px; }
 .pair-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.nav-link { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--text, #d1d4dc); text-decoration: none; font-weight: 600; white-space: nowrap; }
+.nav-link:hover { border-color: var(--accent); color: var(--accent); }
 .status { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .status.live i { background: var(--up); box-shadow: 0 0 6px var(--up); }

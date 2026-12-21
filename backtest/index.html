@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Backtest · Trading Portal</title>
+  </head>
+  <body class="bt">
+    <header class="bt-header">
+      <a class="bt-back" href="../">← Trading portal</a>
+      <h1>Strategy backtester</h1>
+      <span class="bt-sub">Run Pine Script strategies (v4 or v5) on Delta Exchange India candles. Pick the symbol and timeframe in the chart's top bar.</span>
+    </header>
+    <main class="bt-main">
+      <section class="bt-left">
+        <div id="chart" class="bt-chart"></div>
+        <div class="bt-results" id="results">
+          <nav class="bt-tabs">
+            <button type="button" data-tab="overview" class="active">Overview</button>
+            <button type="button" data-tab="trades">List of trades</button>
+            <button type="button" data-tab="equity">Equity curve</button>
+            <button type="button" data-tab="compare">Compare all</button>
+          </nav>
+          <div class="bt-tab" data-pane="overview"><p class="bt-empty">Loading candles…</p></div>
+          <div class="bt-tab" data-pane="trades" hidden></div>
+          <div class="bt-tab" data-pane="equity" hidden></div>
+          <div class="bt-tab" data-pane="compare" hidden><p class="bt-empty">Press <b>Compare all 10</b> to run every built-in strategy on the loaded candles.</p></div>
+        </div>
+      </section>
+      <aside class="bt-side">
+        <div class="bt-row">
+          <label for="example">Strategy</label>
+          <select id="example"><option value="">Load a built-in strategy…</option></select>
+        </div>
+        <p class="bt-idea" id="idea"></p>
+        <textarea id="source" spellcheck="false" wrap="off" aria-label="Pine Script strategy"></textarea>
+        <fieldset class="bt-settings">
+          <legend>Settings <small>(blank = use the script's strategy() values)</small></legend>
+          <label>Initial capital <input id="capital" type="number" min="0" step="any" placeholder="from script" /></label>
+          <label>Order size, % of equity <input id="qtyPct" type="number" min="0" step="any" placeholder="from script" /></label>
+          <label>Commission % per side <input id="commission" type="number" min="0" step="any" placeholder="from script" /></label>
+          <label>History (bars)
+            <select id="bars">
+              <option value="2000">2,000 (~3 weeks of 15m)</option>
+              <option value="5000">5,000 (~7 weeks)</option>
+              <option value="10000">10,000 (~3.5 months)</option>
+              <option value="20000">20,000 (~7 months)</option>
+              <option value="35000" selected>35,000 (~1 year)</option>
+            </select>
+          </label>
+        </fieldset>
+        <div class="bt-actions">
+          <div id="status" class="bt-status">Loading…</div>
+          <button type="button" id="compare" class="secondary">Compare all 10</button>
+          <button type="button" id="run" class="primary">Run backtest</button>
+        </div>
+      </aside>
+    </main>
+    <script type="module" src="/src/backtest/main.ts"></script>
+  </body>
+</html>

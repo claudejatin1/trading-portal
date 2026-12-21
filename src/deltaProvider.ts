@@ -64,7 +64,7 @@ const RES_SEC: Record<string, number> = {
 /** Delta returns at most 2000 candles per request. */
 const PAGE_LIMIT = 2000;
 const DEFAULT_BARS = 1000;
-const MAX_PAGES = 10;
+const MAX_PAGES = 20;
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v));
 
