@@ -5,7 +5,7 @@ import { DeltaProvider, describe, type DeltaMarket } from './deltaProvider';
 import { deltaSocket } from './deltaSocket';
 import { MarketStore, type Ticker } from './markets';
 import { PaperBroker, formatMoney, formatPrice, signedMoney, type Instrument, type OrderType, type Side } from './broker';
-import { BookAndTrades } from './bookAndTrades';
+import { RecentTrades } from './recentTrades';
 import { TradeLinesController } from './tradeLines';
 import { installPineEditor } from './pineEditor';
 
@@ -146,8 +146,8 @@ async function boot(): Promise<void> {
 
 // ── selecting a market ───────────────────────────────────────────────────────────────
 
-const book = new BookAndTrades(delta, $('#book'), $('#trades'));
-book.onPickPrice = (p) => {
+const trades = new RecentTrades(delta, $('#trades'));
+trades.onPickPrice = (p) => {
     if (ticket.type === 'market') setType('limit');
     priceIn.value = String(p);
     renderTicket();
@@ -165,7 +165,7 @@ function select(symbol: string, moveChart = true): void {
     history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(symbol)}`);
     document.title = `${symbol} · Trading Portal`;
     for (const row of rowEls.values()) row.classList.toggle('active', row.dataset.sym === symbol);
-    book.setMarket(symbol, m.tickSize ?? 0.01);
+    trades.setMarket(symbol, m.tickSize ?? 0.01);
     if (changed) {
         const last = store.price(symbol);
         priceIn.value = ticket.type !== 'market' && last != null ? String(broker.roundPrice(last, symbol)) : '';
@@ -258,6 +258,38 @@ listEl.addEventListener('click', (e) => {
         return;
     }
     select(sym);
+    setMarketsOpen(false);
+});
+
+// ── pair dropdown ────────────────────────────────────────────────────────────────────
+
+const pairBtn = $<HTMLButtonElement>('#pair-btn');
+const marketsPop = $('#markets-pop');
+function setMarketsOpen(open: boolean): void {
+    marketsPop.hidden = !open;
+    pairBtn.setAttribute('aria-expanded', String(open));
+    pairBtn.classList.toggle('open', open);
+    if (open) {
+        // Drop down from the pair name (the header wraps on narrow screens).
+        const r = pairBtn.getBoundingClientRect();
+        const top = Math.round(r.bottom + 4);
+        marketsPop.style.top = `${top}px`;
+        marketsPop.style.setProperty('--pop-top', `${top + 10}px`);
+        marketsPop.style.left = window.innerWidth > 1000 ? `${Math.max(10, Math.round(r.left))}px` : '';
+        renderList();
+        listEl.querySelector('.mk-row.active')?.scrollIntoView({ block: 'nearest' });
+        // Focus the search on desktop; on touch screens that would pop up the keyboard.
+        if (window.matchMedia('(pointer: fine)').matches) $<HTMLInputElement>('#search').focus();
+    }
+}
+pairBtn.addEventListener('click', () => setMarketsOpen(marketsPop.hidden));
+document.addEventListener('pointerdown', (e) => {
+    if (marketsPop.hidden) return;
+    const t = e.target as Node;
+    if (!marketsPop.contains(t) && !pairBtn.contains(t)) setMarketsOpen(false);
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !marketsPop.hidden) setMarketsOpen(false);
 });
 
 const prevPx = new Map<string, number>();
@@ -309,6 +341,11 @@ function renderList(): void {
         const c = typeof va === 'string' ? va.localeCompare(vb as string) : (va as number) - (vb as number);
         return sortDesc ? -c : c;
     });
+    // While searching, pairs whose symbol or base asset starts with the query come first.
+    if (q) {
+        const rank = (m: DeltaMarket) => (m.symbol.startsWith(q) || (m.baseAsset ?? '').toUpperCase() === q ? 0 : m.symbol.includes(q) ? 1 : 2);
+        shown.sort((a, b) => rank(a) - rank(b));
+    }
     listEl.replaceChildren(...shown.map((m) => rowEls.get(m.symbol)!));
     if (!shown.length) listEl.innerHTML = `<div class="empty">${filter === 'fav' ? 'Star a pair to add it here.' : 'No pairs match.'}</div>`;
     const perps = store.markets.filter((m) => m.kind === 'perp').length;
@@ -318,9 +355,13 @@ function renderList(): void {
 $('#search').addEventListener('input', renderList);
 $('#search').addEventListener('keydown', (e) => {
     e.stopPropagation();
+    if (e.key === 'Escape') return setMarketsOpen(false);
     if (e.key === 'Enter') {
         const first = listEl.querySelector<HTMLElement>('.mk-row');
-        if (first) select(first.dataset.sym!);
+        if (first) {
+            select(first.dataset.sym!);
+            setMarketsOpen(false);
+        }
     }
 });
 $('#market-tabs').addEventListener('click', (e) => {
@@ -344,7 +385,7 @@ $('#markets-head').addEventListener('click', (e) => {
 });
 // Re-sort now and then so movers rise without the list jumping on every tick.
 setInterval(() => {
-    if (sortKey !== 'symbol' && document.activeElement !== $('#search') && !listEl.matches(':hover')) renderList();
+    if (!marketsPop.hidden && sortKey !== 'symbol' && document.activeElement !== $('#search') && !listEl.matches(':hover')) renderList();
 }, 15_000);
 
 // ── live updates ─────────────────────────────────────────────────────────────────────
@@ -476,7 +517,6 @@ function wireTabs(tabsSel: string, paneSel: string): void {
         for (const p of document.querySelectorAll<HTMLElement>(paneSel)) p.hidden = p.dataset.pane !== b.dataset.pane;
     });
 }
-wireTabs('#side-tabs', '.side-pane');
 wireTabs('#bottom-tabs', '.bottom-pane');
 
 // ── account tables ───────────────────────────────────────────────────────────────────
