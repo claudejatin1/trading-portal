@@ -179,6 +179,10 @@ table.grid button:hover { border-color: var(--muted); }
 /* ── chart full screen ───────────────────────────────────────────────── */
 body.chart-fullscreen .chart-wrap { position: fixed; inset: 0; z-index: 50; height: auto; }
 
+/* Full-screen toggle for Vela's phone layout, over the chart's top-right corner. */
+.mobile-fs { position: absolute; top: 6px; right: 6px; z-index: 5; width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: rgba(18, 22, 31, .85); color: var(--text); font-size: 18px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+.mobile-fs:active { background: var(--panel-2); }
+
 /* ── smaller screens ─────────────────────────────────────────────────── */
 @media (max-width: 1180px) {
     .layout { grid-template-columns: minmax(0, 1fr) 280px; }

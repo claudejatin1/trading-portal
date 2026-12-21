@@ -126,15 +126,18 @@ async function boot(): Promise<void> {
     });
     // Vela's full screen only hides its own bars and keeps the size of its container, so
     // the page makes the chart cover the window (and the screen, where the browser allows).
-    ws.on('fullscreen:changed', ({ on }) => {
-        document.body.classList.toggle('chart-fullscreen', on);
-        if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-        if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-        requestAnimationFrame(() => ws.resize());
-    });
-    // Leaving the browser's full screen (Esc, F11) leaves the chart's too.
+    ws.on('fullscreen:changed', ({ on }) => setPageFullscreen(on));
+    // Vela turns full screen off in its phone layout (chart under 640px wide), so the page
+    // adds its own button there; the chart keeps Vela's compact bar.
+    const fsBtn = $<HTMLButtonElement>('#mobile-fs');
+    fsBtn.addEventListener('click', () => setPageFullscreen(!document.body.classList.contains('chart-fullscreen')));
+    const chartEl = $('#chart');
+    new ResizeObserver(() => {
+        fsBtn.hidden = chartEl.getBoundingClientRect().width >= 640;
+    }).observe(chartEl);
+    // Leaving the browser's full screen (Esc, F11, Android back) leaves the chart's too.
     document.addEventListener('fullscreenchange', () => {
-        if (!document.fullscreenElement && ws.fullscreen) ws.setFullscreen(false);
+        if (!document.fullscreenElement && document.body.classList.contains('chart-fullscreen')) setPageFullscreen(false);
     });
     Object.assign(window as object, { workspace: ws, broker, store, deltaSocket });
 
@@ -142,6 +145,23 @@ async function boot(): Promise<void> {
     select(active, false);
     store.onChange(onTickers);
     renderAccount();
+}
+
+/** Make the chart cover the window (and the screen where allowed), or restore the layout. */
+function setPageFullscreen(on: boolean): void {
+    if (document.body.classList.contains('chart-fullscreen') === on) return;
+    document.body.classList.toggle('chart-fullscreen', on);
+    const btn = document.querySelector<HTMLButtonElement>('#mobile-fs');
+    if (btn) {
+        btn.setAttribute('aria-pressed', String(on));
+        btn.title = on ? 'Exit full screen' : 'Full screen';
+        btn.textContent = on ? '⤡' : '⤢';
+    }
+    if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    // Keep Vela's own state in step (it ignores the call in its phone layout).
+    if (ws && ws.fullscreen !== on) ws.setFullscreen(on);
+    requestAnimationFrame(() => ws?.resize());
 }
 
 // ── selecting a market ───────────────────────────────────────────────────────────────
