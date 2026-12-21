@@ -1169,6 +1169,12 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
             if (paging) {
                 this.pagingHistory = false;
                 this.lastHistoryReason = reason;
+                // Local change: keep paging while the left edge still shows empty space, so a
+                // zoomed-out view fills without the user having to pan again.
+                if (reason === 'depth' && this.visibleRange) {
+                    const left = this.visibleRange.left;
+                    setTimeout(() => this.maybePageHistory(this.visibleRange?.left ?? left), 0);
+                }
                 return;
             }
             this.completeHistory(reason);

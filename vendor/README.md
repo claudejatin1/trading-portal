@@ -31,3 +31,6 @@ that), unless a commercial PineTS license is obtained.
 - `vela/src/core/RendererControl.ts`: `chart.renderer.setLayerData(layerId, data)` pushes data
   to an SDK renderer layer and schedules a repaint, so host-driven layers (the trading lines
   on `/vela/poc/`) can redraw when their own state changes.
+- `vela/src/core/engine/EngineOrchestrator.ts` (trading-portal): in `history: { mode: 'paged' }`,
+  after a page loads it re-checks the left edge and loads the next page if empty space is
+  still visible, instead of waiting for the next pan or zoom.

@@ -22,6 +22,9 @@ const apiBase = (
 ).replace(/\/$/, '');
 
 const FAV_KEY = 'trading-portal.favorites';
+/** Candles per history request, and the most a chart will hold. */
+const HISTORY_PAGE = 500;
+const HISTORY_CAP = 200_000;
 const SYM_KEY = 'trading-portal.symbol';
 
 const delta = new DeltaProvider([DELTA_API, apiBase + '/delta']);
@@ -106,6 +109,10 @@ async function boot(): Promise<void> {
         timeframe: '15',
         theme: 'dark',
         live: true,
+        // Load 500 candles at a time: the first page on open, then another 500 older ones
+        // whenever the left edge of the view nears the oldest loaded candle.
+        bars: HISTORY_CAP,
+        history: { mode: 'paged', pageBars: HISTORY_PAGE, edgeBars: 50 },
         providers: { delta: () => delta },
         engines: { pine: () => new PineEngine() },
     });
