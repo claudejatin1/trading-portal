@@ -17,7 +17,9 @@ interface Trade {
 }
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v));
+/** Levels per side fetched; SHOWN fit the panel without scrolling. */
 const DEPTH = 14;
+const SHOWN = 9;
 
 function levels(list: unknown): Level[] {
     if (!Array.isArray(list)) return [];
@@ -143,8 +145,8 @@ export class BookAndTrades {
     private render(): void {
         const fmt = (p: number) => formatPrice(p, this.tick);
         const size = (s: number) => s.toLocaleString('en-US', { maximumFractionDigits: 4 });
-        const asks = [...this.asks].sort((a, b) => a.price - b.price).slice(0, DEPTH).reverse();
-        const bids = [...this.bids].sort((a, b) => b.price - a.price).slice(0, DEPTH);
+        const asks = [...this.asks].sort((a, b) => a.price - b.price).slice(0, SHOWN).reverse();
+        const bids = [...this.bids].sort((a, b) => b.price - a.price).slice(0, SHOWN);
         const max = Math.max(1, ...asks.map((l) => l.size), ...bids.map((l) => l.size));
         const row = (l: Level, side: 'ask' | 'bid') =>
             `<div class="ob-row ${side}" data-price="${l.price}"><i style="width:${((l.size / max) * 100).toFixed(1)}%"></i><span>${fmt(l.price)}</span><span>${size(l.size)}</span></div>`;

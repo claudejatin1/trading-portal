@@ -92,7 +92,8 @@ input { font: inherit; color: var(--text); }
 .markets-foot { padding: 6px 10px; color: var(--muted); border-top: 1px solid var(--line); font-size: 11px; }
 
 /* ── order book / trades ─────────────────────────────────────────────── */
-.side-pane { font-variant-numeric: tabular-nums; min-height: 300px; }
+.side > * { flex: none; }
+.side-pane { font-variant-numeric: tabular-nums; height: 386px; overflow: hidden auto; }
 .ob-head, .ob-row, .tr-row { display: grid; grid-template-columns: 1fr 1fr; padding: 0 10px; gap: 6px; }
 .tr-row, #trades .ob-head { grid-template-columns: 1fr 1fr 1fr; }
 .ob-head { color: var(--muted); font-size: 11px; padding-top: 6px; padding-bottom: 4px; }
@@ -182,7 +183,7 @@ table.grid button:hover { border-color: var(--muted); }
     .markets { height: 440px; order: 2; }
     .chart-wrap { height: 62vh; order: 1; }
     .side { order: 3; overflow: visible; }
-    .side-pane { min-height: 0; max-height: 320px; overflow: auto; }
+    .side-pane { height: auto; max-height: 386px; }
     .bottom { order: 4; min-height: 260px; }
     .bottom-bar { flex-wrap: wrap; }
     .account { justify-content: flex-start; order: 3; width: 100%; flex-wrap: wrap; }
