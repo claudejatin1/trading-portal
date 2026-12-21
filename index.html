@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Trading Portal · Delta Exchange live markets on Vela</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><span class="logo">◆</span> Trading Portal</div>
+      <div class="pair" id="pair">
+        <div class="pair-name"><b id="pair-symbol">–</b><small id="pair-desc"></small></div>
+        <div class="pair-last" id="pair-last">–</div>
+        <dl class="pair-stats" id="pair-stats"></dl>
+      </div>
+      <div class="status" id="status"><i></i><span>Connecting…</span></div>
+    </header>
+
+    <main class="layout">
+      <aside class="panel markets">
+        <div class="markets-tools">
+          <input id="search" type="search" placeholder="Search pairs" autocomplete="off" spellcheck="false" />
+          <div class="tabs" id="market-tabs">
+            <button type="button" data-filter="all" class="on">All</button>
+            <button type="button" data-filter="fav">★</button>
+            <button type="button" data-filter="perp">Perps</button>
+            <button type="button" data-filter="spot">Spot</button>
+          </div>
+        </div>
+        <div class="markets-head" id="markets-head">
+          <button type="button" data-sort="symbol">Pair</button>
+          <button type="button" data-sort="last">Price</button>
+          <button type="button" data-sort="change">24h</button>
+          <button type="button" data-sort="turnover" class="on desc">Vol</button>
+        </div>
+        <div class="markets-list" id="markets-list"><div class="empty">Loading markets…</div></div>
+        <div class="markets-foot" id="markets-count"></div>
+      </aside>
+
+      <section class="chart-wrap">
+        <div id="chart"></div>
+      </section>
+
+      <aside class="panel side">
+        <div class="tabs boxed" id="side-tabs">
+          <button type="button" data-pane="book" class="on">Order book</button>
+          <button type="button" data-pane="trades">Trades</button>
+        </div>
+        <div class="side-pane" data-pane="book" id="book"></div>
+        <div class="side-pane" data-pane="trades" id="trades" hidden></div>
+
+        <form class="ticket" id="ticket" autocomplete="off">
+          <div class="ticket-sides">
+            <button type="button" data-side="buy" class="buy on">Buy / Long</button>
+            <button type="button" data-side="sell" class="sell">Sell / Short</button>
+          </div>
+          <div class="tabs" id="type-tabs">
+            <button type="button" data-type="market" class="on">Market</button>
+            <button type="button" data-type="limit">Limit</button>
+            <button type="button" data-type="stop">Stop</button>
+          </div>
+          <label class="field" id="price-field" hidden>
+            <span>Price</span><input id="t-price" type="number" step="any" min="0" /><em id="t-quote"></em>
+          </label>
+          <label class="field">
+            <span>Qty</span><input id="t-qty" type="number" step="1" min="1" value="1" /><em id="t-unit">contracts</em>
+          </label>
+          <div class="qty-hint" id="t-qty-hint"></div>
+          <label class="field lev">
+            <span>Leverage</span><input id="t-lev-range" type="range" min="1" max="100" value="10" /><input id="t-lev" type="number" min="1" max="100" value="10" /><em>x</em>
+          </label>
+          <div class="field-row">
+            <label class="field small"><span>TP</span><input id="t-tp" type="number" step="any" min="0" placeholder="optional" /></label>
+            <label class="field small"><span>SL</span><input id="t-sl" type="number" step="any" min="0" placeholder="optional" /></label>
+          </div>
+          <dl class="ticket-est" id="t-est"></dl>
+          <button type="submit" class="submit buy" id="t-submit">Buy / Long</button>
+          <p class="ticket-note">Paper trading on live Delta Exchange prices. No real orders are sent.</p>
+        </form>
+      </aside>
+
+      <section class="panel bottom">
+        <div class="bottom-bar">
+          <div class="tabs" id="bottom-tabs">
+            <button type="button" data-pane="positions" class="on">Positions <b id="n-pos"></b></button>
+            <button type="button" data-pane="orders">Open orders <b id="n-ord"></b></button>
+            <button type="button" data-pane="fills">Trade history</button>
+            <button type="button" data-pane="log">Activity</button>
+          </div>
+          <div class="account" id="account"></div>
+          <button type="button" class="link" id="reset">Reset paper account</button>
+        </div>
+        <div class="bottom-pane" data-pane="positions" id="positions"></div>
+        <div class="bottom-pane" data-pane="orders" id="orders" hidden></div>
+        <div class="bottom-pane" data-pane="fills" id="fills" hidden></div>
+        <div class="bottom-pane" data-pane="log" hidden><ol class="log" id="log"></ol></div>
+      </section>
+    </main>
+    <div class="toast-host" id="toasts"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
