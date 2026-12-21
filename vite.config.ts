@@ -72,9 +72,10 @@ export default defineConfig({
     build: {
         chunkSizeWarningLimit: 4000,
         rollupOptions: {
-            // Single page: the trading portal.
+            // The trading portal, and the strategy backtester at /backtest/.
             input: {
                 main: resolve(__dirname, 'index.html'),
+                backtest: resolve(__dirname, 'backtest/index.html'),
             },
         },
     },
