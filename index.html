@@ -9,46 +9,43 @@
     <header class="topbar">
       <div class="brand"><span class="logo">◆</span> Trading Portal</div>
       <div class="pair" id="pair">
-        <div class="pair-name"><b id="pair-symbol">–</b><small id="pair-desc"></small></div>
+        <button type="button" class="pair-name" id="pair-btn" aria-haspopup="dialog" aria-expanded="false" title="Choose a pair">
+          <span class="pair-line"><b id="pair-symbol">–</b><span class="caret">▾</span></span><small id="pair-desc"></small>
+        </button>
         <div class="pair-last" id="pair-last">–</div>
         <dl class="pair-stats" id="pair-stats"></dl>
       </div>
       <a class="nav-link" id="backtest-link" href="backtest/" title="Backtest Pine Script strategies on this market">Backtest</a>
       <div class="status" id="status"><i></i><span>Connecting…</span></div>
     </header>
+    <div class="panel markets" id="markets-pop" role="dialog" aria-label="Pairs" hidden>
+      <div class="markets-tools">
+        <input id="search" type="search" placeholder="Search pairs" autocomplete="off" spellcheck="false" />
+        <div class="tabs" id="market-tabs">
+          <button type="button" data-filter="all" class="on">All</button>
+          <button type="button" data-filter="fav">★</button>
+          <button type="button" data-filter="perp">Perps</button>
+          <button type="button" data-filter="spot">Spot</button>
+        </div>
+      </div>
+      <div class="markets-head" id="markets-head">
+        <button type="button" data-sort="symbol">Pair</button>
+        <button type="button" data-sort="last">Price</button>
+        <button type="button" data-sort="change">24h</button>
+        <button type="button" data-sort="turnover" class="on desc">Vol</button>
+      </div>
+      <div class="markets-list" id="markets-list"><div class="empty">Loading markets…</div></div>
+      <div class="markets-foot" id="markets-count"></div>
+    </div>
 
     <main class="layout">
-      <aside class="panel markets">
-        <div class="markets-tools">
-          <input id="search" type="search" placeholder="Search pairs" autocomplete="off" spellcheck="false" />
-          <div class="tabs" id="market-tabs">
-            <button type="button" data-filter="all" class="on">All</button>
-            <button type="button" data-filter="fav">★</button>
-            <button type="button" data-filter="perp">Perps</button>
-            <button type="button" data-filter="spot">Spot</button>
-          </div>
-        </div>
-        <div class="markets-head" id="markets-head">
-          <button type="button" data-sort="symbol">Pair</button>
-          <button type="button" data-sort="last">Price</button>
-          <button type="button" data-sort="change">24h</button>
-          <button type="button" data-sort="turnover" class="on desc">Vol</button>
-        </div>
-        <div class="markets-list" id="markets-list"><div class="empty">Loading markets…</div></div>
-        <div class="markets-foot" id="markets-count"></div>
-      </aside>
-
       <section class="chart-wrap">
         <div id="chart"></div>
       </section>
 
       <aside class="panel side">
-        <div class="tabs boxed" id="side-tabs">
-          <button type="button" data-pane="book" class="on">Order book</button>
-          <button type="button" data-pane="trades">Trades</button>
-        </div>
-        <div class="side-pane" data-pane="book" id="book"></div>
-        <div class="side-pane" data-pane="trades" id="trades" hidden></div>
+        <h2 class="side-title">Recent trades</h2>
+        <div class="side-pane" id="trades"></div>
 
         <form class="ticket" id="ticket" autocomplete="off">
           <div class="ticket-sides">

@@ -8,12 +8,11 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
 
 ## What it does
 
-- **Markets**: every live Delta Exchange India perpetual and spot pair, with live price, 24h
+- **Markets** (dropdown from the pair name in the header): every live Delta Exchange India perpetual and spot pair, with live price, 24h
   change and volume. Search, sort, favourites (★) and Perps/Spot filters.
 - **Chart**: Vela workspace with drawing tools, indicators and the custom Pine Script editor.
   Candles load from Delta's REST history and update live from the `candlestick_<res>` socket.
-- **Order book + trades**: Delta's `l2_orderbook` and `all_trades` WebSocket channels. Click a
-  level to use its price in the order ticket.
+- **Recent trades**: Delta's `all_trades` WebSocket channel. Click a trade to use its price in the
 - **Paper trading**: market, limit and stop orders with leverage, TP/SL, isolated margin, fees
   and liquidation, filled against live Delta prices. Positions, orders and TP/SL show on the
   chart as draggable lines. Account state is kept in the browser (localStorage).
