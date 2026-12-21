@@ -170,6 +170,9 @@ table.grid button:hover { border-color: var(--muted); }
 .toast.bad { border-left-color: var(--down); }
 @keyframes toastIn { from { transform: translateY(8px); opacity: 0; } }
 
+/* ── chart full screen ───────────────────────────────────────────────── */
+body.chart-fullscreen .chart-wrap { position: fixed; inset: 0; z-index: 1500; height: auto; }
+
 /* ── smaller screens ─────────────────────────────────────────────────── */
 @media (max-width: 1180px) {
     .layout { grid-template-columns: 250px minmax(0, 1fr) 280px; }

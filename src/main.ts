@@ -122,6 +122,18 @@ async function boot(): Promise<void> {
         const sym = ws.active.symbol.replace(/^.*:/, '').toUpperCase();
         if (sym && sym !== active && store.bySymbol.has(sym)) select(sym, false);
     });
+    // Vela's full screen only hides its own bars and keeps the size of its container, so
+    // the page makes the chart cover the window (and the screen, where the browser allows).
+    ws.on('fullscreen:changed', ({ on }) => {
+        document.body.classList.toggle('chart-fullscreen', on);
+        if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+        if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        requestAnimationFrame(() => ws.resize());
+    });
+    // Leaving the browser's full screen (Esc, F11) leaves the chart's too.
+    document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement && ws.fullscreen) ws.setFullscreen(false);
+    });
     Object.assign(window as object, { workspace: ws, broker, store, deltaSocket });
 
     buildMarketRows();
