@@ -98,7 +98,8 @@ function getPineTSFromSource(
             // closed-world verifier below, is accepted.
             if (opts.pineOnly || opts.sourceMode !== 'trustedJavaScript') {
                 throw new Error(
-                    'Pine Script version marker required: markerless JavaScript requires sourceMode: "trustedJavaScript".'
+                    'Pine Script version marker required: add "//@version=6" (or the version the script was written for) as its first line. ' +
+                        'Markerless JavaScript requires sourceMode: "trustedJavaScript".'
                 );
             }
             //assume it's PineTS syntax ==> use it as is

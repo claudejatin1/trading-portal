@@ -1,15 +1,19 @@
-// VelaChart addition (not upstream PineTS): source-to-source conversion of Pine Script v4 (and,
-// best effort, v3) to v5, so older scripts run on the v5+ transpiler. It follows TradingView's
-// v4 → v5 migration guide: namespaced built-ins, study() → indicator(), typed input functions,
-// iff() → ?:, transp= → color.new(), strategy `long=` → `direction=`.
+// VelaChart addition (not upstream PineTS): source-to-source conversion of Pine Script v4 to v5,
+// so older scripts run on the v5+ transpiler (v1 to v3 go through v1tov4.ts first). It follows
+// TradingView's v4 → v5 migration guide: namespaced built-ins, study() → indicator(), typed input
+// functions, iff() → ?:, offset() → [], transp → color.new(), strategy `long=` → `direction=`.
 // SPDX-License-Identifier: AGPL-3.0-only
+
+import { type Arg, analyzeNames, closeParen, findArg, joinArgs, mask, renameReferences, rewriteCalls } from './legacySource';
+import { convertToV4, isUnversionedPine } from './v1tov4';
+import { extractPineScriptVersion } from './version';
 
 const NAMESPACED: Record<string, string> = {};
 const add = (ns: string, names: string) => names.split(/\s+/).filter(Boolean).forEach((n) => (NAMESPACED[n] = `${ns}.${n}`));
 add('ta', `alma atr barssince bb bbw cci change cmo cog correlation cross crossover crossunder cum dev dmi ema falling
     highest highestbars hma kc kcw linreg lowest lowestbars macd median mfi mode mom percentile_linear_interpolation
     percentile_nearest_rank percentrank pivothigh pivotlow range rising rma roc rsi sar sma stdev stoch supertrend
-    swma tsi valuewhen variance vwap vwma wma wpr`);
+    swma tr tsi valuewhen variance vwap vwma wma wpr`);
 add('math', 'abs acos asin atan avg ceil cos exp floor log log10 max min pow random round round_to_mintick sign sin sqrt sum tan todegrees toradians');
 add('request', 'security financial quandl splits dividends earnings');
 add('ticker', 'heikinashi renko linebreak kagi pointfigure');
@@ -44,93 +48,56 @@ const INPUT_TYPES: Record<string, string> = {
     session: 'input.session',
 };
 const SOURCES = new Set(['open', 'high', 'low', 'close', 'volume', 'hl2', 'hlc3', 'ohlc4', 'hlcc4']);
-/** Calls that took `transp=` in v4 → index of their positional color argument. */
-const TRANSP_CALLS: Record<string, number> = { plot: 2, plotshape: 4, plotchar: 4, plotarrow: -1, plotcandle: 5, plotbar: 5, bgcolor: 0, barcolor: 0, fill: 2, hline: 2 };
+/**
+ * Calls that took `transp` in v4 → positions of `transp` and of the color arguments it applies
+ * to, and the transparency used when it was left out.
+ */
+const TRANSP_CALLS: Record<string, { transp: number; colors: [string, number][]; fallback?: string }> = {
+    plot: { transp: 5, colors: [['color', 2]] },
+    plotshape: { transp: 5, colors: [['color', 4]] },
+    plotchar: { transp: 5, colors: [['color', 4]] },
+    plotarrow: { transp: 4, colors: [['colorup', 2], ['colordown', 3]] },
+    plotcandle: { transp: -1, colors: [['color', 5]] },
+    plotbar: { transp: -1, colors: [['color', 5]] },
+    bgcolor: { transp: 1, colors: [['color', 0]], fallback: '90' },
+    barcolor: { transp: -1, colors: [['color', 0]] },
+    fill: { transp: 3, colors: [['color', 2]], fallback: '90' },
+    hline: { transp: -1, colors: [['color', 2]] },
+};
 
-/** true for every char inside a string literal or comment. */
-function mask(src: string): Uint8Array {
-    const m = new Uint8Array(src.length);
-    for (let i = 0; i < src.length; i++) {
-        const c = src[i];
-        if (c === '/' && src[i + 1] === '/') {
-            while (i < src.length && src[i] !== '\n') m[i++] = 1;
-        } else if (c === '"' || c === "'") {
-            m[i++] = 1;
-            while (i < src.length && src[i] !== c && src[i] !== '\n') {
-                if (src[i] === '\\') m[i++] = 1;
-                m[i++] = 1;
-            }
-            if (i < src.length) m[i] = 1;
-        }
-    }
-    return m;
-}
+/** v4's input() parameters, in order. */
+const INPUT_PARAMS = ['defval', 'title', 'type', 'minval', 'maxval', 'confirm', 'step', 'options'];
 
-const isWord = (c: string | undefined) => !!c && /[A-Za-z0-9_]/.test(c);
-
-/** Index just past the ")" matching the "(" at `open`, or -1. */
-function closeParen(src: string, m: Uint8Array, open: number): number {
-    let depth = 0;
-    for (let i = open; i < src.length; i++) {
-        if (m[i]) continue;
-        const c = src[i];
-        if (c === '(' || c === '[') depth++;
-        else if (c === ')' || c === ']') {
-            depth--;
-            if (depth === 0) return i + 1;
-        }
-    }
-    return -1;
-}
-
-interface Arg { name: string | null; value: string }
-
-function splitArgs(inner: string): Arg[] {
-    const m = mask(inner);
-    const parts: string[] = [];
-    let depth = 0;
-    let start = 0;
-    for (let i = 0; i < inner.length; i++) {
-        if (m[i]) continue;
-        const c = inner[i];
-        if (c === '(' || c === '[') depth++;
-        else if (c === ')' || c === ']') depth--;
-        else if (c === ',' && depth === 0) {
-            parts.push(inner.slice(start, i));
-            start = i + 1;
-        }
-    }
-    parts.push(inner.slice(start));
-    if (parts.length === 1 && !parts[0]!.trim()) return [];
-    return parts.map((p) => {
-        const named = /^\s*([A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]*)$/.exec(p);
-        return named ? { name: named[1]!, value: named[2]!.trim() } : { name: null, value: p.trim() };
-    });
-}
-
-const joinArgs = (args: Arg[]) => args.map((a) => (a.name ? `${a.name}=${a.value}` : a.value)).join(', ');
+/** Parameters that have another name in v5. */
+const RENAMED_PARAMS: Record<string, Record<string, string>> = {
+    study: { resolution: 'timeframe', resolution_gaps: 'timeframe_gaps' },
+    security: { resolution: 'timeframe' },
+    time: { resolution: 'timeframe' },
+    time_close: { resolution: 'timeframe' },
+    nz: { x: 'source', y: 'replacement' },
+    rsi: { x: 'source', y: 'length' },
+    swma: { x: 'source' },
+    vwap: { x: 'source' },
+    cross: { x: 'source1', y: 'source2' },
+    crossover: { x: 'source1', y: 'source2' },
+    crossunder: { x: 'source1', y: 'source2' },
+    correlation: { source_a: 'source1', source_b: 'source2' },
+    abs: { x: 'number' },
+    round: { x: 'number' },
+    sqrt: { x: 'number' },
+    tostring: { x: 'value', y: 'format' },
+    tonumber: { x: 'string' },
+};
 
 /**
- * Rewrite every call whose name matches `names` (outside strings/comments). `fn` returns the
- * replacement for the whole call, or null to keep it. Calls are handled last-first so inner
- * calls are rewritten before the calls that contain them.
+ * Names v4 and older scripts could give their variables and functions that v5 reserves, or that
+ * PineTS needs for its own bindings.
  */
-function rewriteCalls(src: string, names: RegExp, fn: (name: string, args: Arg[]) => string | null): string {
-    const m = mask(src);
-    const starts: { at: number; name: string; open: number }[] = [];
-    const re = new RegExp(`(?<![\\w.])(${names.source})\\s*\\(`, 'g');
-    for (let x; (x = re.exec(src)); ) {
-        if (!m[x.index]) starts.push({ at: x.index, name: x[1]!, open: x.index + x[0].length - 1 });
-    }
-    for (const s of starts.reverse()) {
-        const cm = mask(src);
-        const end = closeParen(src, cm, s.open);
-        if (end < 0) continue;
-        const out = fn(s.name, splitArgs(src.slice(s.open + 1, end - 1)));
-        if (out != null) src = src.slice(0, s.at) + out + src.slice(end);
-    }
-    return src;
-}
+const TAKEN = new Set(
+    `catch class do ellipse in is polygon range return struct text throw try switch while type method enum import export
+    varip var to by as int float bool string color line label box table array matrix map str math ta request ticker
+    timeframe syminfo indicator strategy library input plot fill hline chart log runtime`.split(/\s+/),
+);
 
 function inferInputFn(defval: string | undefined): string {
     const v = (defval ?? '').trim();
@@ -143,76 +110,152 @@ function inferInputFn(defval: string | undefined): string {
     return 'input';
 }
 
-/** Names the script itself defines as functions or variables (never renamed). */
-function userNames(src: string): Set<string> {
-    const names = new Set<string>();
-    const m = mask(src);
-    const re = /^[ \t]*(?:var\s+|varip\s+)?(?:(?:float|int|bool|string|color)\s+)?([A-Za-z_]\w*)\s*(?:\([^)\n]*\)\s*=>|=(?!=)|:=)/gm;
-    for (let x; (x = re.exec(src)); ) if (!m[x.index + x[0].indexOf(x[1]!)]) names.add(x[1]!);
-    // tuple declarations: [a, b] = ...
-    for (const t of src.matchAll(/^[ \t]*\[([^\]\n]+)\]\s*=/gm)) t[1]!.split(',').forEach((n) => names.add(n.trim()));
-    return names;
+/** `transp` applied to a color expression. `na` must stay `na`: color.new(na, 50) is half-transparent black. */
+function withTransparency(color: string, transp: string): string {
+    const m = mask(color);
+    if (color[0] === '(' && closeParen(color, m, 0) === color.length) return `(${withTransparency(color.slice(1, -1).trim(), transp)})`;
+    if (color === 'na') return color;
+    if (/^(?:color\.\w+|#[0-9a-f]+)$/i.test(color)) return `color.new(${color}, ${transp})`;
+
+    // cond ? a : b → apply it to each branch
+    let depth = 0;
+    let question = -1;
+    let nested = 0;
+    for (let i = 0; i < color.length; i++) {
+        if (m[i]) continue;
+        const c = color[i]!;
+        if (c === '(' || c === '[') depth++;
+        else if (c === ')' || c === ']') depth--;
+        else if (depth > 0) continue;
+        else if (c === '?') {
+            if (question < 0) question = i;
+            else nested++;
+        } else if (c === ':' && question >= 0 && nested-- === 0) {
+            const yes = withTransparency(color.slice(question + 1, i).trim(), transp);
+            const no = withTransparency(color.slice(i + 1).trim(), transp);
+            return `${color.slice(0, question).trim()} ? ${yes} : ${no}`;
+        }
+    }
+    return `(na(${color}) ? na : color.new(${color}, ${transp}))`;
+}
+
+/** Rename the script's own variables and functions whose names v5 no longer allows. */
+function freeTakenNames(src: string): string {
+    const names = analyzeNames(src);
+    const renamed = new Map<string, string>();
+    for (const name of [...names.variables.keys(), ...names.functions]) {
+        if (!TAKEN.has(name)) continue;
+        let to = `${name}_`;
+        while (new RegExp(`\\b${to}\\b`).test(src)) to += '_';
+        renamed.set(name, to);
+    }
+    if (renamed.size === 0) return src;
+    return renameReferences(src, ({ name, at, call }) => {
+        const to = renamed.get(name);
+        if (!to) return null;
+        // `line x = ...` names the type, not the variable
+        if (!call && /^[ \t]+(?!(?:and|or|to|by)\b)[A-Za-z_]/.test(src.slice(at + name.length))) return null;
+        return (call ? names.functions.has(name) : names.isVariable(name, at)) ? to : null;
+    });
+}
+
+/** Returns a function that replaces the script's variables in an expression by their values, a few levels deep. */
+function valueExpander(src: string): (expr: string) => string {
+    const { variables } = analyzeNames(src);
+    const expand = (expr: string, depth: number): string =>
+        depth === 0
+            ? expr
+            : renameReferences(expr, ({ name, call }) => {
+                  const st = call ? undefined : variables.get(name)?.find((v) => v.declaration)?.declaration;
+                  if (!st) return null;
+                  const value = src.slice(st.start, st.end).replace(/^[^=]*=/, '');
+                  return `(${/^\s*input\s*\(/.test(value) ? '0' : expand(value, depth - 1)})`;
+              });
+    return (expr) => expand(expr, 3);
 }
 
 export function convertV4ToV5(source: string): string {
-    let src = source.replace(/^(\s*\/\/\s*@version\s*=\s*)\d+(\s*)$/m, '$15$2');
-    const own = userNames(src);
+    let src = source.replace(/^(\s*\/\/\s*@version\s*=\s*)\d+(\s*)$/im, '$15$2');
+    src = freeTakenNames(src);
+    const expand = valueExpander(src);
 
     // input(...) → typed input functions
     src = rewriteCalls(src, /input/, (_, args) => {
+        args.forEach((a, i) => {
+            if (!a.name && i >= 2 && INPUT_PARAMS[i]) a.name = INPUT_PARAMS[i]!;
+        });
         const typeArg = args.find((a) => a.name === 'type');
-        const defval = args.find((a) => a.name === 'defval') ?? args.find((a) => !a.name);
-        const fn = typeArg ? INPUT_TYPES[typeArg.value] ?? 'input' : inferInputFn(defval?.value);
+        const limits = args.filter((a) => a.name === 'minval' || a.name === 'maxval' || a.name === 'step');
+        let fn = (typeArg && INPUT_TYPES[typeArg.value]) || inferInputFn(findArg(args, 'defval', 0)?.value);
+        // Without a type, `input(2, step=0.1)` and `input(someConst, minval=1)` take decimals.
+        const decimals = fn === 'input' ? limits.length > 0 : fn === 'input.int' && limits.some((a) => /^-?\d*\.\d+$/.test(a.value));
+        if (!typeArg && decimals) fn = 'input.float';
         return `${fn}(${joinArgs(args.filter((a) => a !== typeArg))})`;
     });
 
-    // iff(cond, a, b) → (cond ? a : b)
-    if (!own.has('iff')) {
-        src = rewriteCalls(src, /iff/, (_, args) => (args.length === 3 ? `(${args[0]!.value} ? ${args[1]!.value} : ${args[2]!.value})` : null));
-    }
+    src = rewriteCalls(src, new RegExp(Object.keys(RENAMED_PARAMS).join('|')), (name, args) => {
+        const to = RENAMED_PARAMS[name]!;
+        if (!args.some((a) => a.name && to[a.name])) return null;
+        return `${name}(${joinArgs(args.map((a): Arg => ({ name: (a.name && to[a.name]) || a.name, value: a.value })))})`;
+    });
 
-    // transp=N → color.new(color, N)
-    src = rewriteCalls(src, new RegExp(Object.keys(TRANSP_CALLS).join('|')), (_, args) => {
-        const t = args.find((a) => a.name === 'transp');
-        if (!t) return null;
-        const rest = args.filter((a) => a !== t);
-        const pos = TRANSP_CALLS[_]!;
-        const positional = pos >= 0 && rest.slice(0, pos + 1).every((a) => !a.name) ? rest[pos] : undefined;
-        const colorArg = rest.find((a) => a.name === 'color') ?? positional;
-        if (colorArg && !/^na$/.test(colorArg.value)) colorArg.value = `color.new(${colorArg.value}, ${t.value})`;
-        return `${_}(${joinArgs(rest)})`;
+    // rsi(up, down) with two series: the overload v5 dropped
+    src = rewriteCalls(src, /rsi/, (_, args) => {
+        const up = findArg(args, 'source', 0);
+        const down = findArg(args, 'length', 1);
+        if (!up || !down || !/\b(?:sum|[ersw]ma|vwma|swma|change|volume|close|open|high|low)\b/.test(expand(down.value))) return null;
+        return `(100 - 100 / (1 + (${up.value}) / (${down.value})))`;
+    });
+
+    // iff(cond, a, b) → (cond ? a : b), offset(x, n) → (x)[n]
+    src = rewriteCalls(src, /iff/, (_, args) => (args.length === 3 ? `(${args[0]!.value} ? ${args[1]!.value} : ${args[2]!.value})` : null));
+    src = rewriteCalls(src, /offset/, (_, args) => (args.length === 2 ? `(${args[0]!.value})[${args[1]!.value}]` : null));
+
+    // transp → color.new(color, transp)
+    src = rewriteCalls(src, new RegExp(Object.keys(TRANSP_CALLS).join('|')), (name, args) => {
+        const spec = TRANSP_CALLS[name]!;
+        const given = findArg(args, 'transp', spec.transp);
+        const colors = spec.colors.map(([n, i]) => findArg(args, n, i)).filter((a): a is Arg => a !== undefined);
+        // The default does not apply to colors that carry their own transparency.
+        const own = colors.some((c) => /color\.(?:new|rgb|from_gradient)\b|#[0-9a-f]{8}\b/i.test(expand(c.value)));
+        const transp = given?.value ?? (own ? undefined : spec.fallback);
+        if (transp === undefined) return null;
+        if (transp !== '0') for (const c of colors) c.value = withTransparency(c.value, transp);
+        return `${name}(${joinArgs(args.filter((a) => a !== given))})`;
     });
 
     // strategy.entry/order(id, long, ...) → direction
     src = rewriteCalls(src, /strategy\.(?:entry|order)/, (name, args) => {
-        const named = args.find((a) => a.name === 'long');
-        const positional = !named && args[1] && !args[1].name ? args[1] : null;
-        const a = named ?? positional;
+        const a = findArg(args, 'long', 1);
         if (!a) return null;
         const v = a.value.trim();
-        const dir = v === 'true' || v === 'strategy.long' ? 'strategy.long' : v === 'false' || v === 'strategy.short' ? 'strategy.short' : `(${v}) ? strategy.long : strategy.short`;
-        if (named) { named.name = 'direction'; named.value = dir; }
-        else positional!.value = dir;
+        a.value = v === 'true' || v === 'strategy.long' ? 'strategy.long' : v === 'false' || v === 'strategy.short' ? 'strategy.short' : `(${v}) ? strategy.long : strategy.short`;
+        if (a.name) a.name = 'direction';
         return `${name}(${joinArgs(args)})`;
     });
 
-    // study(resolution=...) → indicator(timeframe=...)
-    src = rewriteCalls(src, /study/, (_, args) => {
-        for (const a of args) if (a.name === 'resolution') a.name = 'timeframe';
-        return `indicator(${joinArgs(args)})`;
-    });
-
-    // Namespaced built-in functions and variables.
-    const m = mask(src);
-    src = src.replace(/(?<![\w.])([A-Za-z_]\w*)(?![\w])(\s*\()?/g, (whole, name: string, paren: string | undefined, offset: number) => {
-        if (m[offset] || own.has(name)) return whole;
-        if (paren && NAMESPACED[name]) return NAMESPACED[name] + paren;
-        // `name =` (keyword argument) is never a variable reference
-        if (!paren && VARIABLES[name] && !/^\s*=(?!=)/.test(src.slice(offset + name.length))) return VARIABLES[name];
-        return whole;
+    // Namespaced built-in functions and variables. A variable may share its name with a
+    // built-in function: rsi = rsi(close, 14).
+    const names = analyzeNames(src);
+    const has = (map: Record<string, string>, name: string) => Object.prototype.hasOwnProperty.call(map, name);
+    src = renameReferences(src, ({ name, at, call }) => {
+        if (call) return has(NAMESPACED, name) && !names.functions.has(name) ? NAMESPACED[name]! : null;
+        return has(VARIABLES, name) && !names.isVariable(name, at) ? VARIABLES[name]! : null;
     });
 
     // input.resolution / input.integer etc. used as constants elsewhere
     src = src.replace(/(?<![\w.])input\.(integer|resolution)\b/g, (_, t) => (t === 'integer' ? 'input.int' : 'input.timeframe'));
     return src;
+}
+
+/** Bring a Pine script of any older version up to v5. v5+ scripts and PineTS syntax are returned unchanged. */
+export function convertLegacyPine(source: string): string {
+    const marker = extractPineScriptVersion(source);
+    const version = marker ?? (isUnversionedPine(source) ? 1 : null);
+    if (version === null || version >= 5) return source;
+    let src = source.replace(/\r\n?/g, '\n');
+    if (version < 4) src = convertToV4(src, version);
+    // The marker goes last so that line numbers in error messages still match the script.
+    if (marker === null) src = `${src.trimEnd()}\n//@version=4\n`;
+    return convertV4ToV5(src);
 }

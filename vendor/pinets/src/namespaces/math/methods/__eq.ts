@@ -17,6 +17,10 @@ export function __eq(context: any) {
             return Math.abs(valA - valB) < 1e-10;
         }
 
+        // trading-portal: Pine v1/v2 convert bool to 1 or 0, so `cond == 1` is valid there.
+        if (typeof valA === 'boolean' && typeof valB === 'number') return Number(valA) === valB;
+        if (typeof valA === 'number' && typeof valB === 'boolean') return valA === Number(valB);
+
         return valA === valB;
     };
 }

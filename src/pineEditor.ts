@@ -61,7 +61,7 @@ function openEditor(chart: Vela): void {
             <header><span>Pine Script editor</span><button type="button" aria-label="Close">×</button></header>
             <textarea spellcheck="false" wrap="off"></textarea>
             <footer>
-                <div class="status">Write or paste a Pine Script (v4, v5 or v6) indicator, then add it to the chart.</div>
+                <div class="status">Write or paste a Pine Script (v1 to v6) indicator, then add it to the chart.</div>
                 <button type="button" data-act="example">Load example</button>
                 <button type="button" class="primary" data-act="add">Add to chart</button>
             </footer>
