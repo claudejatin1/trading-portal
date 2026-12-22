@@ -53,4 +53,4 @@ export type {
     GitHubImportResolverConfig,
     ChainImportResolverConfig,
 } from './imports';
-export { convertV4ToV5 } from './transpiler/pineToJS/v4tov5';
+export { convertLegacyPine, convertV4ToV5 } from './transpiler/pineToJS/v4tov5';

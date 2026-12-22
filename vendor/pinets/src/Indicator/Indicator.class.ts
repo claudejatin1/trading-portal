@@ -7,7 +7,7 @@ import { scanInputs } from './scanInputs';
 import { buildInputProxy } from './inputProxy';
 import { normalizeColorToRgbaHex } from '../namespaces/color/PineColor';
 import { extractPineScriptVersion } from '../transpiler/pineToJS/version';
-import { convertV4ToV5 } from '../transpiler/pineToJS/v4tov5';
+import { convertLegacyPine } from '../transpiler/pineToJS/v4tov5';
 import { scanDeclaration } from './scanDeclaration';
 import { propsForDeclaration } from './propsSchema';
 import { buildPropProxy } from './propProxy';
@@ -72,11 +72,8 @@ export class Indicator {
     private _explicitPropOverrides = new Set<string>(); // names the user wrote via .prop.X = ...
 
     constructor(source: Function | string, inputs: Record<string, unknown> = {}) {
-        // VelaChart: accept Pine Script v3/v4 by converting it to v5 first.
-        if (typeof source === 'string') {
-            const v = extractPineScriptVersion(source);
-            if (v !== null && v >= 3 && v < 5) source = convertV4ToV5(source);
-        }
+        // trading-portal: accept Pine Script v1 to v4 by converting it to v5 first.
+        if (typeof source === 'string') source = convertLegacyPine(source);
         this.source = source;
         this.inputs = inputs;
 

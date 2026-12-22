@@ -24,10 +24,19 @@ that), unless a commercial PineTS license is obtained.
 ## Local changes
 
 - `pinets/src/transpiler/pineToJS/v4tov5.ts` (new) + `pinets/src/Indicator/Indicator.class.ts`:
-  Pine Script v3/v4 sources are converted to v5 before transpiling (namespaced built-ins,
-  `study()` → `indicator()`, typed `input.*()`, `iff()` → `?:`, `transp=` → `color.new()`,
-  strategy `long=` → `direction=`). Also exported from `pinets/src/index.ts`.
-  ChartBE bundles this same source, so rebuild its `vendor/pinets.mjs` after changing it.
+  Pine Script v1 to v4 sources are converted to v5 before transpiling. Also exported from
+  `pinets/src/index.ts` as `convertLegacyPine`. This differs from VelaChart's copy, which
+  only takes v3/v4 (trading-portal).
+  - `v1tov4.ts` (new, trading-portal): v1/v2 variables that refer to themselves or to later
+    variables, v1/v2 `security()` lookahead, and v3 names (`red` → `color.red`,
+    `n` → `bar_index`, `tickerid` → `syminfo.tickerid`). A script with no `//@version` line and a
+    `study()` or `strategy()` call is read as v1, as TradingView does.
+  - `v4tov5.ts`: namespaced built-ins, `study()` → `indicator()`, typed `input.*()`, `iff()` → `?:`,
+    `offset()` → `[]`, `transp` → `color.new()`, `rsi(up, down)`, strategy `long=` → `direction=`,
+    and renaming of script variables whose names v5 reserves.
+  - `legacySource.ts` (new, trading-portal): the source scanner both converters use.
+- `pinets/src/namespaces/math/methods/__eq.ts`, `__neq.ts` (trading-portal): comparing a bool with
+  a number treats the bool as 1 or 0, as Pine v1/v2 do.
 - `vela/src/core/RendererControl.ts`: `chart.renderer.setLayerData(layerId, data)` pushes data
   to an SDK renderer layer and schedules a repaint, so host-driven layers (the trading lines
   on `/vela/poc/`) can redraw when their own state changes.
