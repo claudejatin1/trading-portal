@@ -20,6 +20,39 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
   chart as draggable lines. Account state is kept in the browser (localStorage).
   No real orders are sent: placing real Delta orders would need a signed API key.
 
+## Strategies (`/strategies/`)
+
+100 rule-based strategies, each with a backtest that opens with one press.
+
+- **Dashboard**: how each strategy did on the chosen market after charges, with search, filters and
+  sorting. "Test all 100" downloads the candles once and keeps them in the browser.
+- **Backtest page**: every setting (timeframe, session, ATR period, stop, target, trailing stop,
+  position size, filters, charges), price chart with trades, equity, drawdown, monthly returns, trade
+  list, CSV export, comparison and saved versions. The original strategy is never overwritten.
+- **Optimize and Walk-forward**: settings are chosen on training and validation data and judged on
+  data the search never saw.
+- **Pine Script v6**: copy or download any configuration as a TradingView strategy.
+- **Data**: Delta candles, or a CSV file for NSE, MCX and anything else. NSE and MCX have no free live
+  feed; the page can also read candles from a server of your own that talks to a broker's API.
+
+How it is built (`src/strategies/`):
+
+| Folder | What it holds |
+|---|---|
+| `defs/` | The 100 strategies: rules, settings, stop and target. One rule text drives the backtest, the explanation and the Pine export, so they can't drift apart |
+| `core/` | Engine: indicators, rule language, order simulation, charges, metrics, market conditions, optimizer |
+| `data/` | Delta download and browser storage (IndexedDB) |
+| `ui/` | The pages |
+| `worker.ts` | Runs the engine off the main thread |
+
+Rules the engine keeps: signals use closed candles only and fill at the next open; a larger timeframe
+is read from its last closed candle; when a stop and a target fall inside one candle the stop counts
+first; missing candles are never filled in. Exchange hours and charges are in `core/markets.ts` with
+the date they were checked. To add a strategy, append it to a file in `defs/` (IDs follow the order, so
+add at the end of `price.ts`).
+
+These are tests on past prices, not advice. No strategy is guaranteed to make money.
+
 ## Data
 
 - REST calls go straight to `https://api.india.delta.exchange` (it allows cross-origin browser

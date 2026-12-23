@@ -205,3 +205,9 @@ body.chart-fullscreen .chart-wrap { position: fixed; inset: 0; z-index: 50; heig
     .status { margin-left: auto; }
     .toast-host { right: 10px; top: auto; bottom: 10px; }
 }
+@media (max-width: 480px) {
+    /* Room for both page links beside the connection status. */
+    .topbar { column-gap: 8px; }
+    .brand { font-size: 13px; }
+    .nav-link { padding: 6px 8px; }
+}

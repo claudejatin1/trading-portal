@@ -180,6 +180,7 @@ function select(symbol: string, moveChart = true): void {
     active = symbol;
     broker.activeSymbol = symbol;
     $<HTMLAnchorElement>('#backtest-link').href = `backtest/#${encodeURIComponent(symbol)}`;
+    $<HTMLAnchorElement>('#strategies-link').href = `strategies/?symbol=${encodeURIComponent(symbol)}`;
     if (moveChart && ws.active.symbol.replace(/^.*:/, '').toUpperCase() !== symbol) ws.active.setSymbol(symbol);
     localStorage.setItem(SYM_KEY, symbol);
     history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(symbol)}`);
