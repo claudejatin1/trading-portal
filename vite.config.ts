@@ -72,10 +72,11 @@ export default defineConfig({
     build: {
         chunkSizeWarningLimit: 4000,
         rollupOptions: {
-            // The trading portal, and the strategy backtester at /backtest/.
+            // The trading portal, the Pine Script backtester at /backtest/ and the 100 strategies at /strategies/.
             input: {
                 main: resolve(__dirname, 'index.html'),
                 backtest: resolve(__dirname, 'backtest/index.html'),
+                strategies: resolve(__dirname, 'strategies/index.html'),
             },
         },
     },
