@@ -47,6 +47,13 @@ export interface StrategyConfig {
     sizing: Sizing;
     /** Set by the optimizer: data up to this time was used to choose the settings. */
     fitTo?: number;
+    /**
+     * Anti strategy: trade against every signal. `swap` is the exact opposite trade, taken at the same
+     * moment and size, so the original's stop-loss is its target and the original's target its stop-loss.
+     * `same` turns only the direction round and keeps the stop and target as far away as the original's.
+     * Absent = the strategy as written.
+     */
+    anti?: 'swap' | 'same';
 }
 
 export const NO_FILTERS: Filters = { trend: 0, adxMin: 0, volX: 0, atrLo: 0, atrHi: 100, maxCandle: 0 };
@@ -91,8 +98,33 @@ export function withTimeframe(d: StrategyDef, c: StrategyConfig, tf: number): St
 export const higherOptions = (tf: number): number[] => HIGHER.filter((h) => h > tf && h % tf === 0);
 
 export function sameConfig(a: StrategyConfig, b: StrategyConfig): boolean {
-    const clean = (c: StrategyConfig) => JSON.stringify({ ...c, fitTo: undefined, params: Object.entries(c.params).sort() });
+    const clean = (c: StrategyConfig) =>
+        JSON.stringify(
+            Object.entries({ ...c, fitTo: undefined, params: Object.entries(c.params).sort() })
+                .filter(([, v]) => v !== undefined)
+                .sort(([x], [y]) => (x < y ? -1 : 1)),
+        );
     return clean(a) === clean(b);
+}
+
+/**
+ * The same settings with every trade turned round, or turned back again. "Buy only" becomes "sell only",
+ * so both ways act on the same signals.
+ */
+export function opposite(c: StrategyConfig, mode: 'swap' | 'same' = 'swap'): StrategyConfig {
+    const { anti, ...rest } = c;
+    const sides = c.sides === 'both' ? 'both' : c.sides === 'long' ? 'short' : 'long';
+    return anti ? { ...rest, sides } : { ...rest, sides, anti: mode };
+}
+
+/**
+ * Which of the strategy's own signals are used. `sides` is about the trades really taken, and an anti
+ * strategy buys on sell signals, so there "buy only" needs the sell signals.
+ */
+export function signalSides(d: StrategyDef, c: StrategyConfig): StrategyConfig['sides'] {
+    if (d.sides !== 'both') return d.sides;
+    if (!c.anti || c.sides === 'both') return c.sides;
+    return c.sides === 'long' ? 'short' : 'long';
 }
 
 /** Everything the rules can look up by name. */
@@ -122,8 +154,9 @@ export interface RuleText {
 
 /** The full rule text for a configuration: the strategy's own logic, then filters, then stop and target. */
 export function ruleText(d: StrategyDef, c: StrategyConfig): RuleText {
-    const longs = d.sides !== 'short' && c.sides !== 'short';
-    const shorts = d.sides !== 'long' && c.sides !== 'long';
+    const sides = signalSides(d, c);
+    const longs = sides !== 'short';
+    const shorts = sides !== 'long';
     const f = c.filters;
     const filters: string[] = [];
     const both: string[] = [];

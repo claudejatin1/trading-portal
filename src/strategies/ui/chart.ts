@@ -179,7 +179,8 @@ function paint(canvas: HTMLCanvasElement, a: RendererLayerArgs): void {
             const right = Math.max(x1, x2) + 8;
             label(ctx, a, `${t.side > 0 ? 'Buy' : 'Sell'} ${p(t.entry)}`, x1 - 90, Y(t.entry), t.side > 0 ? '#4c8dff' : '#d98a00');
             // Labels that would sit on top of each other are pushed apart.
-            const marks: [string, number, string][] = [[`Stop ${p(t.stop)}`, Y(t.stop), DOWN]];
+            const marks: [string, number, string][] = [];
+            if (t.stop === t.stop) marks.push([`Stop ${p(t.stop)}`, Y(t.stop), DOWN]);
             if (t.target === t.target) marks.push([`Target ${p(t.target)}`, Y(t.target), UP]);
             marks.push([`Exit ${p(t.exit)}`, Y(t.exit), t.net > 0 ? UP : DOWN]);
             marks.sort((m, n) => m[1] - n[1]);

@@ -1,25 +1,30 @@
 /** The front page: 100 strategies, how each did, and ways to find one. */
 import { classify, LIMITS, STATUS, type Status, type Verdict } from '../core/classify';
+import { titleOf } from '../core/describe';
 import { BLOCKS, SESSIONS, TIMEFRAMES, hoursOn, sessionLabel, tfLabel } from '../core/markets';
 import type { Stats } from '../core/metrics';
 import { REGIMES, REGIME_IDS, type RegimeId } from '../core/regime';
 import type { StrategyDef } from '../core/types';
 import { CATEGORIES } from '../defs/index';
-import { STRATEGIES, exchange, isSample, marketLabel, setupKey, sourceLabel, state, type StoredResult } from '../store';
+import { STRATEGIES, exchange, isSample, marketLabel, resultOf, setupKey, sourceLabel, type StoredResult } from '../store';
 import { onRun, run, runAll, stopAll } from '../runAll';
 import { $, $$, day, esc, fixed, icon, money as fmtMoney, on, pct, plainPct, tone } from './dom';
 import { pickMarket } from './picker';
 import { strip } from './plots';
+import { carryWay, linkTo, listLink, waysSwitch, type Figure } from './ways';
 
 interface Row {
     d: StrategyDef;
     r: StoredResult | null;
     v: Verdict;
     s: Stats | null;
+    /** The same signals traded the other way round. */
+    o: Stats | null;
 }
 
-type SortKey = 'id' | 'name' | 'cat' | 'tf' | 'ses' | 'winRate' | 'profitFactor' | 'netPct' | 'out' | 'maxDDPct' | 'sharpe' | 'expectancyR' | 'trades' | 'status';
-const COLS: { key: SortKey; label: string; title?: string; num?: boolean }[] = [
+type SortKey = 'id' | 'name' | 'cat' | 'tf' | 'ses' | 'winRate' | 'profitFactor' | 'netPct' | 'other' | 'out' | 'maxDDPct' | 'sharpe' | 'expectancyR' | 'trades' | 'status';
+/** `wide` columns only show where there is room; they are on each strategy's own page too. */
+const COLS: { key: SortKey; label: string; title?: string; num?: boolean; wide?: boolean }[] = [
     { key: 'id', label: 'ID' },
     { key: 'name', label: 'Strategy' },
     { key: 'status', label: 'Status' },
@@ -29,10 +34,11 @@ const COLS: { key: SortKey; label: string; title?: string; num?: boolean }[] = [
     { key: 'winRate', label: 'Win rate', num: true },
     { key: 'profitFactor', label: 'Profit factor', title: 'Money won divided by money lost', num: true },
     { key: 'netPct', label: 'Net profit', title: 'Whole test, after all charges', num: true },
+    { key: 'other', label: '', title: 'Net profit when the same signals are traded the other way round', num: true },
     { key: 'out', label: 'Unseen data', title: 'Return on the last 30% of the test', num: true },
     { key: 'maxDDPct', label: 'Max drawdown', title: 'Deepest fall from a peak', num: true },
-    { key: 'sharpe', label: 'Sharpe', title: 'Return for the risk taken, per year', num: true },
-    { key: 'expectancyR', label: 'Per trade', title: 'Average result as a multiple of the money risked', num: true },
+    { key: 'sharpe', label: 'Sharpe', title: 'Return for the risk taken, per year', num: true, wide: true },
+    { key: 'expectancyR', label: 'Per trade', title: 'Average result as a multiple of the money risked', num: true, wide: true },
     { key: 'trades', label: 'Trades', num: true },
 ];
 
@@ -40,6 +46,9 @@ const blank = { q: '', tf: '', cat: '', ses: '', status: '', regime: '', pf: '',
 const filters = { ...blank };
 let sort: { key: SortKey; dir: 1 | -1 } = { key: 'id', dir: 1 };
 let more = false;
+/** The list shows the anti strategies: every signal traded the other way round. */
+let anti = false;
+const labelOf = (c: (typeof COLS)[number]): string => (c.key === 'other' ? (anti ? 'Original' : 'Anti') : c.label);
 
 export function filterByRegime(r: RegimeId): void {
     Object.assign(filters, blank, { regime: r });
@@ -63,13 +72,14 @@ const RANK: Record<Status, number> = { high: 3, profitable: 2, under: 1, none: 0
 
 function rows(): Row[] {
     return STRATEGIES.map((d) => {
-        const r = state.results.get(d.id) ?? null;
+        const r = resultOf(d.id, anti);
         const s = r ? r.summary.all : null;
-        let v: Verdict = r ? classify(r.summary) : { status: 'none', why: run.skipped.get(d.id) ?? 'Not run on this market yet' };
+        let v: Verdict = r ? classify(r.summary) : { status: 'none', why: run.skipped.get(d.id) ?? (anti ? 'Not run the other way round on this market yet' : 'Not run on this market yet') };
         if (v.status === 'none' && r && r.summary.tooSmall > r.summary.all.trades) v = { status: 'none', why: 'The account is too small for the smallest order. Raise the capital on the strategy’s page' };
         const h = hoursOn(exchange(), Date.now());
         if (h && d.start >= h.close) v = { status: 'none', why: `${exchange().short} is closed during this session` };
-        return { d, r, v, s };
+        const o = resultOf(d.id, !anti)?.summary.all ?? null;
+        return { d, r, v, s, o: o?.trades ? o : null };
     });
 }
 
@@ -88,6 +98,8 @@ const value = (x: Row, k: SortKey): number | string => {
             return d.start * 2000 + d.end;
         case 'status':
             return RANK[v.status];
+        case 'other':
+            return x.o ? x.o.netPct : NaN;
         case 'out':
             return x.r && x.r.summary.outS.trades ? x.r.summary.outS.netPct : NaN;
         default:
@@ -111,8 +123,9 @@ function visible(all: Row[]): Row[] {
         if (filters.regime) {
             const id = filters.regime as RegimeId;
             const g = r?.summary.regimes[id];
-            // Tested: it has to have made money in those conditions. Not tested: it has to be built for them.
-            if (g && g.trades >= 15 ? g.net <= 0 : r ? true : !d.good.includes(id)) return false;
+            // Tested: it has to have made money in those conditions. Not tested: it has to be built for them,
+            // which an anti strategy never is.
+            if (g && g.trades >= 15 ? g.net <= 0 : r || anti ? true : !d.good.includes(id)) return false;
         }
         if (filters.pf && !(s && s.trades && s.profitFactor >= Number(filters.pf))) return false;
         if (filters.dd && !(s && s.trades && s.maxDDPct <= Number(filters.dd))) return false;
@@ -138,27 +151,28 @@ const frames = (d: StrategyDef): string => [d.tf, ...d.params.filter((p) => p.ki
 const cells = (x: Row): string => {
     const { s, r } = x;
     const cur = exchange().currency;
-    const none = '<td class="num none">–</td>';
-    if (!s || !s.trades || !r) return none.repeat(8);
+    const none = (n: number, wide = ''): string => `<td class="num none${wide}">–</td>`.repeat(n);
+    if (!s || !s.trades || !r) return none(6) + none(2, ' roomy') + none(1);
     const o = r.summary.outS;
     return `<td class="num">${plainPct(s.winRate, 0)}</td>
         <td class="num">${fixed(s.profitFactor)}</td>
         <td class="num ${tone(s.net)}" title="${esc(fmtMoney(s.net, cur))}">${pct(s.netPct)}</td>
+        <td class="num other ${x.o ? tone(x.o.net) : 'none'}">${x.o ? `<a href="${linkTo(x.d.id, !anti)}" title="Open ${esc(titleOf(x.d, !anti))}">${pct(x.o.netPct)}</a>` : '–'}</td>
         <td class="num ${tone(o.net)}">${o.trades ? pct(o.netPct) : '–'}</td>
         <td class="num">${plainPct(s.maxDDPct)}</td>
-        <td class="num">${fixed(s.sharpe)}</td>
-        <td class="num">${fixed(s.expectancyR)} R</td>
+        <td class="num roomy">${fixed(s.sharpe)}</td>
+        <td class="num roomy">${fixed(s.expectancyR)} R</td>
         <td class="num">${s.trades}</td>`;
 };
 
 function table(list: Row[]): string {
     if (!list.length) return '<p class="empty">No strategy matches these filters. <button type="button" class="link" data-act="clear">Clear filters</button></p>';
-    const head = COLS.map((c) => `<th${c.num ? ' class="num"' : ''} aria-sort="${sort.key === c.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" data-sort="${c.key}"${c.title ? ` title="${esc(c.title)}"` : ''}>${c.label}</button></th>`).join('');
+    const head = COLS.map((c) => `<th${c.num ? ` class="num${c.wide ? ' roomy' : ''}"` : ''} aria-sort="${sort.key === c.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" data-sort="${c.key}"${c.title ? ` title="${esc(c.title)}"` : ''}>${labelOf(c)}</button></th>`).join('');
     const body = list
         .map(
             (x) => `<tr data-open="${x.d.id}">
         <td class="id">${x.d.id}</td>
-        <td class="name"><a href="#/${x.d.id}">${esc(x.d.name)}</a></td>
+        <td class="name"><a href="${linkTo(x.d.id, anti)}">${esc(titleOf(x.d, anti))}</a></td>
         <td>${chip(x.v)}</td>
         <td>${esc(x.d.cat)}</td>
         <td>${frames(x.d)}</td>
@@ -168,14 +182,14 @@ function table(list: Row[]): string {
         .join('');
     const cards = list
         .map((x) => {
-            const { s, r, v, d } = x;
+            const { s, r, v, d, o } = x;
             const has = s && s.trades && r;
-            return `<a class="card" href="#/${d.id}">
-            <span class="c-top"><b>${esc(d.name)}</b>${chip(v)}</span>
+            return `<a class="card" href="${linkTo(d.id, anti)}">
+            <span class="c-top"><b>${esc(titleOf(d, anti))}</b>${chip(v)}</span>
             <span class="c-sub">${d.id}, ${frames(d)}, ${esc(sessionLabel(d.start, d.end))}, ${esc(d.cat)}</span>
             ${
                 has
-                    ? `<span class="c-nums"><span><i>Net profit</i><b class="${tone(s.net)}">${pct(s.netPct)}</b></span><span><i>Unseen</i><b class="${tone(r.summary.outS.net)}">${r.summary.outS.trades ? pct(r.summary.outS.netPct) : '–'}</b></span><span><i>Win rate</i><b>${plainPct(s.winRate, 0)}</b></span><span><i>Profit factor</i><b>${fixed(s.profitFactor)}</b></span><span><i>Drawdown</i><b>${plainPct(s.maxDDPct, 0)}</b></span></span>`
+                    ? `<span class="c-nums"><span><i>Net profit</i><b class="${tone(s.net)}">${pct(s.netPct)}</b></span><span><i>Unseen</i><b class="${tone(r.summary.outS.net)}">${r.summary.outS.trades ? pct(r.summary.outS.netPct) : '–'}</b></span><span><i>Win rate</i><b>${plainPct(s.winRate, 0)}</b></span><span><i>Profit factor</i><b>${fixed(s.profitFactor)}</b></span><span><i>Drawdown</i><b>${plainPct(s.maxDDPct, 0)}</b></span></span>${o ? `<span class="c-other">${anti ? 'Original' : 'Anti strategy'}: <b class="${tone(o.net)}">${pct(o.netPct)}</b></span>` : ''}`
                     : `<span class="c-why">${esc(r || run.skipped.has(d.id) ? v.why : d.idea)}</span>`
             }</a>`;
         })
@@ -191,7 +205,7 @@ function filterBar(shown: number): string {
     return `<div class="find">
         <label class="search">${icon('search')}<input type="search" data-f="q" value="${esc(filters.q)}" placeholder="Search by name, idea or ID" aria-label="Search strategies" autocomplete="off" spellcheck="false"></label>
         <button type="button" class="btn" data-act="more" aria-expanded="${more}">${icon('filter')} Filters${active ? ` (${active})` : ''}</button>
-        <label class="sortby"><span>Sort by</span><select data-act="sort">${COLS.map((c) => `<option value="${c.key}"${sort.key === c.key ? ' selected' : ''}>${c.label}</option>`).join('')}</select></label>
+        <label class="sortby"><span>Sort by</span><select data-act="sort">${COLS.map((c) => `<option value="${c.key}"${sort.key === c.key ? ' selected' : ''}>${c.key === 'other' ? `${labelOf(c)} net profit` : c.label}</option>`).join('')}</select></label>
         <button type="button" class="btn sortdir" data-act="dir" aria-label="Reverse the order">${sort.dir > 0 ? 'Low first' : 'High first'}</button>
     </div>
     <div class="filters"${more ? '' : ' hidden'}>
@@ -204,7 +218,24 @@ function filterBar(shown: number): string {
         ${sel('dd', 'Drawdown', opt('', 'Any', filters.dd) + ['5', '10', '15', '25'].map((v) => opt(v, `${v}% or less`, filters.dd)).join(''))}
         <button type="button" class="link" data-act="clear"${active || filters.q ? '' : ' hidden'}>Clear filters</button>
     </div>
-    <p class="count" aria-live="polite">${shown === STRATEGIES.length ? 'All 100 strategies' : `${shown} of 100 strategies`}. Press one to backtest it.</p>`;
+    <p class="count" aria-live="polite">${countText(shown)}</p>`;
+}
+
+function countText(shown: number): string {
+    const what = anti ? 'anti strategies' : 'strategies';
+    return `${shown === STRATEGIES.length ? `All 100 ${what}` : `${shown} of 100 ${what}`}. Press one to backtest it.`;
+}
+
+/** How the signals did when followed and when traded against, over every strategy tested both ways. */
+function bothWays(all: Row[]): string {
+    const list = all.filter((x) => x.s?.trades && x.o);
+    if (list.length < 10) return '';
+    const made = (f: (x: Row) => boolean): number => list.filter(f).length;
+    const here = made((x) => x.s!.net > 0);
+    const there = made((x) => x.o!.net > 0);
+    const never = made((x) => x.s!.net <= 0 && x.o!.net <= 0);
+    const [original, against] = anti ? [there, here] : [here, there];
+    return `<p class="both"><b>Both ways compared.</b> Of ${list.length} strategies, ${original} made money as written and ${against} made money the other way round.${never ? ` The other ${never} lost money both ways: charges and slippage cost more than their signals are worth.` : ''}</p>`;
 }
 
 function best(all: Row[]): string {
@@ -212,7 +243,7 @@ function best(all: Row[]): string {
     if (!ok.length) return '';
     const win = ok.filter((x) => x.v.status !== 'under');
     const top = (list: Row[], f: (s: Row) => number): Row | null => list.reduce<Row | null>((b, x) => (Number.isFinite(f(x)) && (!b || f(x) > f(b)) ? x : b), null);
-    const tile = (label: string, x: Row | null, text: string): string => (x ? `<a href="#/${x.d.id}"><span>${label}</span><b>${text}</b><em>${esc(x.d.name)}</em></a>` : `<div><span>${label}</span><b>–</b><em>No profitable strategy here</em></div>`);
+    const tile = (label: string, x: Row | null, text: string): string => (x ? `<a href="${linkTo(x.d.id, anti)}"><span>${label}</span><b>${text}</b><em>${esc(titleOf(x.d, anti))}</em></a>` : `<div><span>${label}</span><b>–</b><em>No profitable strategy here</em></div>`);
     const a = top(ok, (x) => x.r!.summary.outS.netPct);
     const w = top(ok, (x) => x.s!.winRate);
     const p = top(ok, (x) => x.s!.profitFactor);
@@ -225,20 +256,34 @@ function best(all: Row[]): string {
     </div>`;
 }
 
-export function dashboard(view: HTMLElement): () => void {
+export function dashboard(view: HTMLElement, against: boolean): () => void {
     let list: Row[] = [];
     let all: Row[] = [];
+    anti = against;
 
     const drawTable = (): void => {
         list = visible(all);
         $('#rows').innerHTML = table(list);
         const c = $('.count', view);
-        c.textContent = `${list.length === STRATEGIES.length ? 'All 100 strategies' : `${list.length} of 100 strategies`}. Press one to backtest it.`;
+        c.textContent = countText(list.length);
         const active = Object.entries(filters).filter(([k, v]) => k !== 'q' && v).length;
         $('[data-act="more"]', view).innerHTML = `${icon('filter')} Filters${active ? ` (${active})` : ''}`;
         $('.filters [data-act="clear"]', view).hidden = !active && !filters.q;
         $('[data-act="dir"]', view).textContent = sort.dir > 0 ? 'Low first' : 'High first';
-        $<HTMLSelectElement>('[data-act="sort"]', view).value = sort.key;
+        const by = $<HTMLSelectElement>('[data-act="sort"]', view);
+        by.value = sort.key;
+        $('option[value="other"]', by).textContent = `${anti ? 'Original' : 'Anti'} net profit`;
+    };
+
+    /** What the switch says about each way: how many were profitable. */
+    const figures = (): [Figure, Figure] => {
+        const one = (way: boolean): Figure => {
+            const list = STRATEGIES.flatMap((d) => resultOf(d.id, way) ?? []);
+            if (!list.length) return { text: 'Not tested' };
+            const n = list.filter((r) => ['profitable', 'high'].includes(classify(r.summary).status)).length;
+            return { text: `${n} profitable`, tone: n ? 'up' : '' };
+        };
+        return [one(false), one(true)];
     };
 
     const drawTop = (): void => {
@@ -251,11 +296,11 @@ export function dashboard(view: HTMLElement): () => void {
         const last = tested.reduce((m, x) => Math.max(m, x.r!.at), 0);
         $('#head').innerHTML = `
             <div class="title">
-                <h1>100 strategies</h1>
-                <p>${
+                <h1>100 ${anti ? 'anti strategies' : 'strategies'}</h1>
+                <p>${anti ? 'Every signal traded the other way round: sell where the strategy says buy, and buy where it says sell. ' : ''}${
                     tested.length
                         ? `Tested on ${esc(marketLabel())} (${esc(sourceLabel())}) after all charges. ${history(tested)} Last run ${day(last)}.`
-                        : `Not tested on ${esc(marketLabel())} yet. Run them all to see which ones made money after charges.`
+                        : `Not tested ${anti ? 'this way ' : ''}on ${esc(marketLabel())} yet. Run them all to see which ones made money after charges.`
                 }</p>
             </div>
             <div class="acts">
@@ -264,11 +309,12 @@ export function dashboard(view: HTMLElement): () => void {
             </div>
             ${run.running || run.error ? `<div class="progress${run.error ? ' bad' : ''}" role="status"><div style="width:${Math.max(2, run.progress * 100).toFixed(1)}%"></div><span>${esc(run.error || run.text)}</span></div>` : ''}
             ${isSample() ? '<p class="warnbar">Sample data: these prices are made up. The results show how the page works and say nothing about real performance.</p>' : ''}
+            ${waysSwitch(anti, ...figures())}
             ${old && !run.running ? '<p class="warnbar">You changed the charges, capital or history since the last run. Test all again to update these results.</p>' : ''}`;
         const ranked = all
             .filter((x) => x.r && x.r.summary.outS.trades)
             .sort((a, b) => b.r!.summary.outS.netPct - a.r!.summary.outS.netPct)
-            .map((x) => ({ id: x.d.id, name: x.d.name, value: x.r!.summary.outS.netPct, kind: x.v.status, note: STATUS[x.v.status].label.toLowerCase() }));
+            .map((x) => ({ id: x.d.id, name: titleOf(x.d, anti), value: x.r!.summary.outS.netPct, kind: x.v.status, note: STATUS[x.v.status].label.toLowerCase() }));
         const over = $('#over');
         over.innerHTML = `
             <dl class="tally">
@@ -277,6 +323,7 @@ export function dashboard(view: HTMLElement): () => void {
                 <div${n('under') ? ' class="t-down"' : ''}><dt>Underperforming</dt><dd>${n('under')}${lost ? `<small>${lost} lost money</small>` : ''}</dd></div>
                 <div><dt>Not backtested</dt><dd>${n('none')}</dd></div>
             </dl>
+            ${bothWays(all)}
             ${
                 ranked.length
                     ? `<figure class="ranked"><figcaption>Return on unseen data, best to worst${isSample() ? ' (sample data)' : ''}</figcaption><div id="strip"></div>
@@ -285,7 +332,7 @@ export function dashboard(view: HTMLElement): () => void {
             }
             ${best(all)}`;
         const host = document.getElementById('strip');
-        if (host) strip(host, ranked, (v) => pct(v, Math.abs(v) < 10 && v % 1 ? 1 : 0), (id) => (location.hash = `#/${id}`));
+        if (host) strip(host, ranked, (v) => pct(v, Math.abs(v) < 10 && v % 1 ? 1 : 0), (id) => (location.hash = linkTo(id, anti)));
     };
 
     view.innerHTML = `<section id="head"></section><section id="over"></section><section id="list">${filterBar(STRATEGIES.length)}<div id="rows"></div></section>
@@ -297,10 +344,23 @@ export function dashboard(view: HTMLElement): () => void {
                 <li><b>Underperforming</b>: fails any of those tests. Most of these lost money; a few made some but not on unseen data, or with too deep a drawdown.</li>
                 <li><b>Not backtested</b>: not run yet, or fewer than ${LIMITS.trades} trades.</li>
             </ul>
+            <p><b>Anti strategy</b>: the same signals at the same moments and sizes, with every buy turned into a sell and every sell into a buy. The original’s stop-loss becomes the target, and its target becomes the stop-loss. Charges are paid either way, so signals that carry no information lose money both ways.</p>
+            <p>An anti strategy looks good exactly when the original did badly on these same prices, unseen part included. That is not separate proof. Wait for new trades before trusting one.</p>
             <p>When 100 strategies are tested at once, a few will look good by chance. Treat a good result here as a reason to look closer. No strategy is guaranteed to make money.</p></details>`;
     drawTop();
     drawTable();
+    carryWay(anti);
 
+    on(view, 'click', '[data-way]', (b) => {
+        const next = b.dataset.way === 'anti';
+        if (next === anti) return;
+        anti = next;
+        window.history.replaceState(null, '', listLink(anti));
+        carryWay(anti);
+        drawTop();
+        drawTable();
+        $<HTMLButtonElement>('.ways [aria-pressed="true"]', view).focus();
+    });
     on(view, 'click', '[data-act]', (b) => {
         const act = b.dataset.act;
         if (act === 'market') {
@@ -333,7 +393,7 @@ export function dashboard(view: HTMLElement): () => void {
     });
     on(view, 'click', 'tr[data-open]', (tr, e) => {
         // The name is a real link; the rest of the row goes to the same place.
-        if (!(e.target as Element).closest('a')) location.hash = `#/${tr.dataset.open}`;
+        if (!(e.target as Element).closest('a')) location.hash = linkTo(tr.dataset.open!, anti);
     });
     const set = (e: Event): void => {
         const f = (e.target as HTMLElement).dataset;

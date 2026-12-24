@@ -5,6 +5,7 @@ import { conditionsPage } from './ui/conditions';
 import { dashboard } from './ui/dashboard';
 import { dataPage } from './ui/datasets';
 import { $, $$, esc } from './ui/dom';
+import { titleOf } from './core/describe';
 
 let close: (() => void) | null = null;
 let listScroll = 0;
@@ -14,7 +15,8 @@ let turn = 0;
 const loadBacktest = (): Promise<typeof import('./ui/backtest')> => import('./ui/backtest');
 
 function open(): void {
-    // Addresses look like #/STR001 or #/STR001/v_abc: plain letters, nothing to decode.
+    // Addresses look like #/STR001, #/STR001/v_abc or, traded the other way round, #/STR001/anti and
+    // #/anti for the whole list: plain letters, nothing to decode.
     const [page = '', extra] = location.hash.replace(/^#\/?/, '').split('/');
     turn++;
     if (where === '') listScroll = window.scrollY;
@@ -26,13 +28,13 @@ function open(): void {
     $('#view').replaceWith(view);
     where = page;
     for (const a of $$('#nav a')) {
-        const on = a.dataset.nav === page || (a.dataset.nav === '' && byId.has(page));
+        const on = a.dataset.nav === page || (a.dataset.nav === '' && (page === 'anti' || byId.has(page)));
         if (on) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
     }
     let title = 'Strategies';
     if (byId.has(page)) {
-        title = `${page} ${byId.get(page)!.name}`;
+        title = `${page} ${titleOf(byId.get(page)!, extra === 'anti')}`;
         view.innerHTML = '<p class="empty">Opening the strategy</p>';
         const mine = turn;
         loadBacktest().then(
@@ -47,13 +49,13 @@ function open(): void {
         );
     } else if (page === 'conditions') {
         title = 'Market conditions';
-        close = conditionsPage(view);
+        close = conditionsPage(view, extra === 'anti');
     } else if (page === 'data') {
         title = 'Data';
         close = dataPage(view);
     } else {
         where = '';
-        close = dashboard(view);
+        close = dashboard(view, page === 'anti');
     }
     document.title = `${title} · Trading Portal`;
     window.scrollTo(0, where === '' ? listScroll : 0);

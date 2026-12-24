@@ -1,8 +1,8 @@
 /** The backtest page for one strategy: settings, chart, results, optimizer, comparison and Pine export. */
 import type { StrategyConfig } from '../core/config';
-import { sameConfig } from '../core/config';
+import { opposite, sameConfig } from '../core/config';
 import { STATUS } from '../core/classify';
-import { entryRules, exitRules, indicators, num, paramText, rrText, sidesOf, stopText, targetText } from '../core/describe';
+import { entryRules, exitRules, hasTarget, indicators, num, paramText, riskLabels, rrText, sidesOf, stopText, targetText, titleOf } from '../core/describe';
 import { clock, sessionLabel, tfEach, tfLabel, tfLong } from '../core/markets';
 import type { Stats } from '../core/metrics';
 import { apply, axisValues, defaultAxes, type Axis, type AxisRange, type OptimizeResult, type WalkResult } from '../core/optimize';
@@ -11,7 +11,7 @@ import { REGIMES } from '../core/regime';
 import type { MoneySettings } from '../core/run';
 import type { Market as Kind } from '../core/types';
 import { send, type Job } from '../engineClient';
-import { STOPPED, STRATEGIES, byId, dataEpoch, dropVersion, ensure, exchange, isSample, marketLabel, money, originalConfig, pairSymbol, saveResult, saveVersion, select, setMoney, setupKey, sourceLabel, state, type Version } from '../store';
+import { STOPPED, STRATEGIES, byId, dataEpoch, dropVersion, ensure, exchange, isSample, marketLabel, money, originalConfig, pairSymbol, saveResults, saveVersion, select, setMoney, setupKey, sourceLabel, state, type Version } from '../store';
 import type { StoredSeries } from '../data/db';
 import type { FullResult, Summary } from '../worker';
 import { $, $$, copy, count, day, dialog, download, esc, fixed, icon, on, pct, plainPct, toast, tone } from './dom';
@@ -20,6 +20,7 @@ import { chip } from './dashboard';
 import { pickMarket } from './picker';
 import { SERIES, lineChart } from './plots';
 import { headline, resultsCsv, resultsPane, tradeLine, tradesPane } from './results';
+import { carryWay, linkTo, listLink, waysSwitch, type Figure } from './ways';
 import { applySetting, settingsForm, type Range } from './settings';
 import { tradesCsv } from '../core/csv';
 
@@ -41,8 +42,11 @@ const slug = (s: string): string => s.replace(/[^\w]+/g, '_').replace(/^_|_$/g, 
 export function backtestPage(root: HTMLElement, id: string, versionKey: string | null): () => void {
     const d = byId.get(id)!;
     const version: Version | null = state.versions.find((v) => v.key === versionKey && v.id === id) ?? null;
-    const start = (): StrategyConfig => (version ? structuredClone(version.config) : originalConfig(id));
-    let cfg = start();
+    let cfg = version ? structuredClone(version.config) : originalConfig(id, versionKey === 'anti');
+    /** The settings to go back to: the saved version, or the written ones for the way being traded now. */
+    const start = (): StrategyConfig => (version ? structuredClone(version.config) : originalConfig(id, !!cfg.anti));
+    /** What becomes of the stop and target when the signals are traded the other way round. */
+    let mode: 'swap' | 'same' = cfg.anti ?? 'swap';
     const range: Range = {};
     let res: FullResult | null = null;
     /** What the result on screen was made with, which may differ from the form. */
@@ -66,18 +70,22 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
     let opt: OptimizeResult | null = null;
     let walk: WalkResult | null = null;
     let job: { kind: 'optimize' | 'walk'; job: Job<unknown>; at: number; of: number } | null = null;
-    let versus = 'original';
+    /** Empty until something is chosen: then it is the other way of trading the same strategy. */
+    let versus = '';
     let other: { label: string; r: FullResult } | null = null;
 
     const versions = (): Version[] => state.versions.filter((v) => v.id === id);
-    const isOriginal = (): boolean => sameConfig(cfg, originalConfig(id));
+    /** The settings are the written ones, for whichever way is being traded. */
+    const isWritten = (c = cfg): boolean => sameConfig(c, originalConfig(id, !!c.anti));
 
     root.innerHTML = `
         <header class="bt-top">
-            <a class="btn back" href="#/">${icon('back')} Back to strategies</a>
-            <div class="bt-name"><h1>${esc(d.name)}</h1><p>${d.id}, ${esc(d.cat)}, ${tfLabel(d.tf)} recommended <span id="bt-chip"></span></p></div>
-            <label class="ver"><span>Version</span><select id="bt-ver"><option value="">Original</option>${versions().map((v) => `<option value="${v.key}"${v.key === version?.key ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
+            <a class="btn back" href="${listLink(!!cfg.anti)}">${icon('back')} Back to strategies</a>
+            <div class="bt-name"><h1 id="bt-title">${esc(titleOf(d, !!cfg.anti))}</h1><p>${d.id}, ${esc(d.cat)}, ${tfLabel(d.tf)} recommended <span id="bt-chip"></span></p></div>
+            <label class="ver"><span>Version</span><select id="bt-ver"><option value="">Default settings</option>${versions().map((v) => `<option value="${v.key}"${v.key === version?.key ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
         </header>
+        <div id="bt-ways"></div>
+        <p class="warnbar" id="bt-open" hidden>No stop-loss. The original has no fixed target, so its exact opposite has nothing to limit a loss. <button type="button" class="link" data-act="guard">Use the original’s stop distance instead</button></p>
         <p class="warnbar" id="bt-sample" hidden>Sample data: these prices are made up. The results show how the page works and say nothing about real performance.</p>
         <div class="bt-acts" role="toolbar" aria-label="Backtest controls">
             <button type="button" class="btn primary" data-act="run">Run backtest</button>
@@ -111,7 +119,27 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
 
     const inputs = (): string => JSON.stringify([cfg, range, money(), state.sel, d.pair ? pairSymbol() : '']);
 
-    const summary = (): string => `${tfLabel(cfg.tf)}, ${sessionLabel(cfg.start, cfg.end)}, stop ${num(cfg.stopX)}${d.stop.type === 'atr' ? ' ATR' : ' ATR past level'}, ${rrText(d, cfg) === 'Open-ended' ? 'no fixed target' : `reward ${rrText(d, cfg)}`}`;
+    const summary = (): string => {
+        const swap = cfg.anti === 'swap';
+        const level = `${num(cfg.stopX)}${d.stop.type === 'atr' ? ' ATR' : ' ATR past level'}`;
+        return `${tfLabel(cfg.tf)}, ${sessionLabel(cfg.start, cfg.end)}, ${swap ? 'target' : 'stop'} ${level}, ${hasTarget(d, cfg) ? `reward ${rrText(d, cfg)}` : swap ? 'no stop-loss' : 'no fixed target'}`;
+    };
+
+    /** The switch between the strategy and its anti strategy, with what each made on the last run. */
+    function drawWays(): void {
+        const anti = !!cfg.anti;
+        const figure = (s: Stats): Figure => (s.trades ? { text: pct(s.netPct), tone: tone(s.net) } : { text: 'No trades' });
+        const none: Figure = { text: '' };
+        const [ran, turned] = res ? [figure(res.all), figure(res.other.all)] : [none, none];
+        // Both figures come from the last run, whichever way that one was traded.
+        $('#bt-ways', root).innerHTML = made.cfg.anti ? waysSwitch(anti, turned, ran) : waysSwitch(anti, ran, turned);
+        $('#bt-ways', root).classList.toggle('stale', !!res && (dirty || busy));
+        $('#bt-open', root).hidden = !(cfg.anti === 'swap' && !hasTarget(d, cfg));
+        $('#bt-title', root).textContent = titleOf(d, anti);
+        $<HTMLAnchorElement>('.back', root).href = listLink(anti);
+        document.title = `${id} ${titleOf(d, anti)} · Trading Portal`;
+        carryWay(anti);
+    }
 
     function drawForm(): void {
         const form = $('#bt-form', root);
@@ -129,8 +157,9 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
     }
 
     function drawHead(): void {
-        $('#bt-chip', root).innerHTML = res && isOriginal() && !version ? chip(res.verdict) : '';
-        $('#bt-head', root).innerHTML = res ? `<p class="tested">${esc(marketLabel())} (${esc(sourceLabel())}), ${tfEach(res.bars.tf)} candles, ${day(res.all.from)} to ${day(res.all.to)}${isOriginal() ? '' : ', <b>changed settings</b>'}</p>${headline(res)}` : '';
+        drawWays();
+        $('#bt-chip', root).innerHTML = res && isWritten() && !version ? chip(res.verdict) : '';
+        $('#bt-head', root).innerHTML = res ? `<p class="tested">${esc(marketLabel())} (${esc(sourceLabel())}), ${tfEach(res.bars.tf)} candles, ${day(res.all.from)} to ${day(res.all.to)}${isWritten() ? '' : ', <b>changed settings</b>'}</p>${headline(res)}` : '';
         $('#bt-head', root).classList.toggle('stale', dirty || busy);
         const run = $<HTMLButtonElement>('[data-act="run"]', root);
         run.disabled = busy;
@@ -177,7 +206,7 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
             return;
         }
         if (!res) return void (pane.innerHTML = '<p class="empty">Results will appear here.</p>');
-        if (tab === 'results') resultsPane(pane, res, made.cfg, made.money, walk, version?.createdAt ?? 0);
+        if (tab === 'results') resultsPane(pane, d, res, made.cfg, made.money, walk, version?.createdAt ?? 0);
         else if (tab === 'trades') tradesPane(pane, res, series?.tick ?? 0.01, selected, page);
         else comparePane();
     }
@@ -207,7 +236,7 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
             note('Testing');
             // The exchange's own fee arrives with the market list, so it is read again after loading.
             const paid = { ...cash, charges: money().charges };
-            const r = await send<FullResult>({ type: 'run', config: used, money: paid, from: span.from, to: span.to }).promise;
+            const r = await send<FullResult>({ type: 'run', config: used, other: opposite(used, mode), money: paid, from: span.from, to: span.to }).promise;
             if (old()) return;
             res = r;
             made = { cfg: used, money: paid };
@@ -215,7 +244,10 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
             selected = -1;
             page = 0;
             other = null;
-            if (sameConfig(used, originalConfig(id)) && !span.from && !span.to) await saveResult(id, summaryOf(r), started, setup);
+            if (isWritten(used) && !span.from && !span.to) {
+                const [own, turned] = [summaryOf(r), isWritten(opposite(used, mode)) ? summaryOf(r.other) : undefined];
+                await saveResults(id, used.anti ? { anti: own, original: turned } : { original: own, anti: turned }, started, setup);
+            }
             if (old()) return;
             drawForm();
             drawLegend();
@@ -237,7 +269,7 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
         }
     }
 
-    const summaryOf = (r: FullResult): Summary => ({ all: r.all, inS: r.inS, outS: r.outS, windows: r.windows, regimes: r.regimes, verdict: r.verdict, tooSmall: r.tooSmall });
+    const summaryOf = (r: Summary): Summary => ({ all: r.all, inS: r.inS, outS: r.outS, windows: r.windows, regimes: r.regimes, verdict: r.verdict, tooSmall: r.tooSmall });
 
     /** Settings and results no longer match: say so, with the button right there. */
     function askToRun(): void {
@@ -264,17 +296,31 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
     }
 
     function changed(c: StrategyConfig, redraw: boolean): void {
-        const tfMoved = c.tf !== cfg.tf;
+        const refit = c.tf !== cfg.tf || c.anti !== cfg.anti;
         cfg = c;
+        if (c.anti) mode = c.anti;
         dirty = true;
         opt = null;
         walk = null;
-        if (tfMoved) axes = defaultAxes(d, cfg);
+        if (refit) axes = defaultAxes(d, cfg);
         if (redraw) drawForm();
         else $('#set-sum', root).textContent = summary();
         if (!busy) askToRun();
         drawHead();
         drawPane();
+    }
+
+    /** Trade the same signals the other way round, with the settings that are on screen now. */
+    function turnRound(): void {
+        cfg = opposite(cfg, mode);
+        axes = defaultAxes(d, cfg);
+        opt = walk = null;
+        versus = '';
+        // The address follows, so a reload or a shared link opens the same way. A saved version keeps its own.
+        if (!version) history.replaceState(null, '', linkTo(id, !!cfg.anti));
+        drawForm();
+        void run();
+        $<HTMLButtonElement>('.ways [aria-pressed="true"]', root).focus();
     }
 
     function useConfig(c: StrategyConfig): void {
@@ -287,12 +333,13 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
 
     async function save(): Promise<void> {
         const n = versions().length + 1;
+        const first = `${cfg.anti ? 'Anti version' : 'Version'} ${n}`;
         const name = await dialog(
             'Save as a new version',
-            `<p>The original strategy stays as it is. This saves your current settings next to it.</p><label class="f"><span>Name</span><input id="v-name" type="text" maxlength="60" value="Version ${n}"></label><label class="f"><span>Note (optional)</span><input id="v-note" type="text" maxlength="200" value="${esc(cfg.fitTo ? 'Found by the optimizer' : '')}"></label><footer><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="v-ok">Save version</button></footer>`,
+            `<p>The original strategy stays as it is. This saves your current settings next to it.</p><label class="f"><span>Name</span><input id="v-name" type="text" maxlength="60" value="${first}"></label><label class="f"><span>Note (optional)</span><input id="v-note" type="text" maxlength="200" value="${esc(cfg.fitTo ? 'Found by the optimizer' : '')}"></label><footer><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="v-ok">Save version</button></footer>`,
             (dlg, close) => {
                 const input = $<HTMLInputElement>('#v-name', dlg);
-                const ok = (): void => close(JSON.stringify([input.value.trim() || `Version ${n}`, $<HTMLInputElement>('#v-note', dlg).value.trim()]));
+                const ok = (): void => close(JSON.stringify([input.value.trim() || first, $<HTMLInputElement>('#v-note', dlg).value.trim()]));
                 $('#v-ok', dlg).addEventListener('click', ok);
                 input.addEventListener('keydown', (e) => {
                     if (e.key === 'Enter') {
@@ -315,21 +362,27 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
 
     function rulesPane(): string {
         const sides = sidesOf(d, cfg);
-        const list = (s: 'long' | 'short'): string => `<div><h4>${s === 'long' ? 'Buy when' : 'Sell when'}</h4><ol>${entryRules(d, cfg, s).map((r) => `<li>${esc(r)}</li>`).join('')}</ol></div>`;
+        const anti = cfg.anti;
+        const list = (s: 'long' | 'short'): string => `<div><h4>${s === 'long' ? 'Buy when' : 'Sell when'}${anti ? ` <small>the original ${s === 'long' ? 'sells' : 'buys'} here</small>` : ''}</h4><ol>${entryRules(d, cfg, s).map((r) => `<li>${esc(r)}</li>`).join('')}</ol></div>`;
         const exits = exitRules(d, cfg, sides[0]!);
         const ex2 = sides[1] ? exitRules(d, cfg, sides[1]) : null;
         const json = {
             strategy_id: d.id,
-            name: d.name,
+            name: titleOf(d, !!anti),
+            signals: anti ? 'traded_the_other_way_round' : 'as_written',
+            ...(anti ? { stop_and_target: anti === 'swap' ? 'swapped' : 'original_distances' } : {}),
             timeframe: tfLabel(cfg.tf),
             session_start: clock(cfg.start),
             session_end: clock(cfg.end),
             indicators: { ...Object.fromEntries(d.params.map((p) => [p.key, p.kind === 'clock' ? clock(cfg.params[p.key]!) : p.kind === 'tf' ? tfLabel(cfg.params[p.key]!) : cfg.params[p.key]!])), atr_period: cfg.atrLen },
             risk: { stop_loss_type: d.stop.type.toUpperCase(), stop_multiplier: cfg.stopX, target_type: d.target.type.toUpperCase(), target_multiplier: cfg.targetX, trailing_stop_atr: cfg.trailX, max_candles: cfg.limit, on_opposite_signal: cfg.opp, position_sizing: cfg.sizing.mode === 'risk' ? 'risk_based' : cfg.sizing.mode, position_value: cfg.sizing.value, max_leverage: cfg.sizing.maxLev },
         };
+        const idea = anti
+            ? `<h3>The idea</h3><p><b>Trade against this strategy: sell when it says buy, and buy when it says sell.</b></p><p>This pays only if the original’s signals are wrong often enough to cover the charges, which are paid either way. ${anti === 'swap' ? `It is the exact opposite trade at the same moment and size. The original’s stop-loss is the target, ${hasTarget(d, cfg) ? 'and its target is the stop-loss.' : 'and there is no stop-loss because the original has no fixed target.'}` : 'Only buy and sell are turned round. The stop-loss and target stay as far from the entry price as the original’s.'}</p><h3>The original idea</h3>`
+            : '<h3>The idea</h3>';
         return `<div class="prose">
-            <h3>The idea</h3><p><b>${esc(d.idea)}</b></p><p>${esc(d.about)}</p>
-            <dl class="facts"><div><dt>Suits</dt><dd>${d.good.map((g) => REGIMES[g].label.toLowerCase()).join(', ')}</dd></div><div><dt>Instruments</dt><dd>${d.on.map((k) => KINDS[k]).join(', ')}</dd></div><div><dt>Recommended timeframe</dt><dd>${tfLong(d.tf)}</dd></div><div><dt>Session</dt><dd>${esc(sessionLabel(d.start, d.end))}, ${clock(d.start)} to ${clock(d.end)} IST</dd></div><div><dt>Risk to reward</dt><dd>${rrText(d, cfg)}</dd></div></dl>
+            ${idea}<p><b>${esc(d.idea)}</b></p><p>${esc(d.about)}</p>
+            <dl class="facts"><div><dt>${anti ? 'The original suits' : 'Suits'}</dt><dd>${d.good.map((g) => REGIMES[g].label.toLowerCase()).join(', ')}</dd></div><div><dt>Instruments</dt><dd>${d.on.map((k) => KINDS[k]).join(', ')}</dd></div><div><dt>Recommended timeframe</dt><dd>${tfLong(d.tf)}</dd></div><div><dt>Session</dt><dd>${esc(sessionLabel(d.start, d.end))}, ${clock(d.start)} to ${clock(d.end)} IST</dd></div><div><dt>Risk to reward</dt><dd>${rrText(d, cfg)}</dd></div></dl>
             <h3>Entry rules</h3><p class="quiet">All must be true when a candle closes. The order fills at the next candle’s open.</p><div class="two">${sides.map(list).join('')}</div>
             <h3>Exit rules</h3><dl class="exits">${exits.map((e, i) => `<div><dt>${e.label}</dt><dd>${esc(e.text)}${ex2 && ex2[i]!.text !== e.text ? `<br><span class="quiet">For sells:</span> ${esc(ex2[i]!.text)}` : ''}</dd></div>`).join('')}</dl>
             <h3>Indicators</h3><div class="scroll"><table class="grid"><thead><tr><th>Indicator</th><th>Settings</th><th>What it does here</th></tr></thead><tbody>${indicators(d, cfg).map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.settings || '–')}</td><td class="wrap">${esc(x.purpose)}</td></tr>`).join('')}</tbody></table></div>
@@ -444,8 +497,10 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
 
     function comparePane(): void {
         const mine = versions().filter((v) => v.key !== version?.key || dirty);
+        if (!versus) versus = cfg.anti ? 'original' : 'anti';
         pane.innerHTML = `<div class="prose"><div class="bar"><label class="row-field"><span>Compare with</span><select data-act="versus">
             <option value="original"${versus === 'original' ? ' selected' : ''}>Original strategy</option>
+            <option value="anti"${versus === 'anti' ? ' selected' : ''}>Anti strategy</option>
             ${mine.length ? `<optgroup label="Saved versions">${mine.map((v) => `<option value="${v.key}"${versus === v.key ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</optgroup>` : ''}
             <optgroup label="Other strategies">${STRATEGIES.filter((s) => s.id !== id && (!s.pair || state.sel.kind !== 'csv')).map((s) => `<option value="${s.id}"${versus === s.id ? ' selected' : ''}>${s.id} ${esc(s.name)}</option>`).join('')}</optgroup></select></label>
             ${version ? '<button type="button" class="btn" data-act="drop">Delete this version</button>' : ''}</div><div id="cmp"><p class="quiet">Testing</p></div></div>`;
@@ -460,16 +515,18 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
             box.innerHTML = '<p class="empty">Run the backtest with your new settings to compare them. <button type="button" class="btn" data-act="run">Run backtest</button></p>';
             return;
         }
-        const c = versus === 'original' ? originalConfig(id) : versus.startsWith('v_') ? structuredClone(state.versions.find((v) => v.key === versus)!.config) : originalConfig(versus);
-        const name = versus === 'original' ? 'Original' : versus.startsWith('v_') ? state.versions.find((v) => v.key === versus)!.name : byId.get(versus)!.name;
-        if (versus === 'original' && isOriginal()) {
-            box.innerHTML = '<p class="empty">These are the original settings. Change a setting and run the backtest, or pick something else to compare with.</p>';
+        const saved = versus.startsWith('v_') ? state.versions.find((v) => v.key === versus)! : null;
+        const own = versus === 'original' || versus === 'anti';
+        const c = saved ? structuredClone(saved.config) : own ? originalConfig(id, versus === 'anti') : originalConfig(versus);
+        const name = saved ? saved.name : versus === 'original' ? 'Original' : versus === 'anti' ? 'Anti strategy' : byId.get(versus)!.name;
+        if (own && sameConfig(c, cfg)) {
+            box.innerHTML = `<p class="empty">These are the ${versus === 'anti' ? 'anti strategy’s' : 'original'} settings already. Change a setting and run the backtest, or pick something else to compare with.</p>`;
             return;
         }
         try {
             if (!other || other.label !== versus) {
                 await ensure(c.tf, !!byId.get(c.id)!.pair, (t) => (box.innerHTML = `<p class="quiet">${esc(t)}</p>`));
-                const r = await send<FullResult>({ type: 'run', config: c, money: made.money, from: range.from, to: range.to }).promise;
+                const r = await send<FullResult>({ type: 'run', config: c, other: opposite(c), money: made.money, from: range.from, to: range.to }).promise;
                 if (gone || !box.isConnected) return;
                 other = { label: versus, r };
             }
@@ -487,7 +544,7 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
                 ['Trades', (r) => count(r.all.trades), () => NaN],
                 ['Status', (r) => STATUS[r.verdict.status].label, () => NaN],
             ];
-            const me = version && sameConfig(cfg, version.config) ? version.name : isOriginal() ? d.name : 'Your settings';
+            const me = version && sameConfig(cfg, version.config) ? version.name : !isWritten() ? 'Your settings' : cfg.anti ? 'Anti strategy' : own ? 'Original' : d.name;
             box.innerHTML = `<div class="scroll"><table class="grid"><thead><tr><th></th><th class="num">${esc(me)}</th><th class="num">${esc(name)}</th></tr></thead><tbody>${rows
                 .map(([k, f, v]) => {
                     const x = v(a);
@@ -510,13 +567,16 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
     function diffTable(c: StrategyConfig, name: string): string {
         const rows: [string, string, string][] = [];
         const add = (k: string, x: string, y: string): void => void (x !== y && rows.push([k, x, y]));
+        const way = (x: StrategyConfig): string => (!x.anti ? 'Followed' : x.anti === 'swap' ? 'Traded the other way round, stop and target swapped' : 'Traded the other way round, original stop and target distances');
+        add('Signals', way(cfg), way(c));
         for (const p of d.params) add(p.label, paramText(d, p.key, cfg.params[p.key]!), paramText(d, p.key, c.params[p.key]!));
         add('Timeframe', tfLabel(cfg.tf), tfLabel(c.tf));
         add('Session', `${clock(cfg.start)} to ${clock(cfg.end)}`, `${clock(c.start)} to ${clock(c.end)}`);
         add('ATR period', num(cfg.atrLen), num(c.atrLen));
-        add('Stop-loss', stopText(d, cfg, 'long'), stopText(d, c, 'long'));
-        add('Target', targetText(d, cfg, 'long'), targetText(d, c, 'long'));
-        add('Trailing stop', num(cfg.trailX), num(c.trailX));
+        const [s1, s2] = [sidesOf(d, cfg)[0]!, sidesOf(d, c)[0]!];
+        add('Stop-loss', stopText(d, cfg, s1), stopText(d, c, s2));
+        add('Target', targetText(d, cfg, s1), targetText(d, c, s2));
+        add(riskLabels(d, cfg).trailX, num(cfg.trailX), num(c.trailX));
         add('Time limit', num(cfg.limit), num(c.limit));
         add('Opposite signal', cfg.opp, c.opp);
         add('Position size', `${cfg.sizing.mode} ${num(cfg.sizing.value)}, up to ${num(cfg.sizing.maxLev)}×`, `${c.sizing.mode} ${num(c.sizing.value)}, up to ${num(c.sizing.maxLev)}×`);
@@ -528,7 +588,7 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
 
     const pine = (): string => {
         const last = res ? res.bars.close[res.bars.n - 1]! : series ? series.bars.close[series.bars.n - 1]! : 100;
-        return toPine(d, cfg, { ex: exchange(), charges: money().charges, capital: money().capital, qtyStep: series?.qtyStep ?? exchange().qtyStep, price: last, tick: series?.tick || 0.05, version: version?.name ?? (isOriginal() ? undefined : 'changed settings') });
+        return toPine(d, cfg, { ex: exchange(), charges: money().charges, capital: money().capital, qtyStep: series?.qtyStep ?? exchange().qtyStep, price: last, tick: series?.tick || 0.05, version: version?.name ?? (isWritten() ? undefined : 'changed settings') });
     };
 
     const pinePane = (): string => `<div class="prose"><p>TradingView Pine Script v6 with your current settings. Paste it into the Pine Editor, save, and add it to a ${tfEach(cfg.tf)} chart.</p>
@@ -536,8 +596,13 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
         <pre class="code" tabindex="0">${esc(pine())}</pre>
         <p class="quiet">TradingView’s own candles, session and charges can differ a little from this page, so its results will not match to the last trade.${d.pair ? ' Set “Second market” in the script to the symbol you compare with.' : ''}</p></div>`;
 
+    const fileName = (c: StrategyConfig): string => `${d.id}${c.anti ? '_anti' : ''}_${slug(marketLabel())}_${tfLabel(c.tf)}`;
+
     // ── events ──
 
+    on(root, 'click', '[data-way]', (b) => {
+        if ((b.dataset.way === 'anti') !== !!cfg.anti) turnRound();
+    });
     on(root, 'click', '[data-act]', (b) => {
         const act = b.dataset.act!;
         if (act === 'run') void run();
@@ -557,16 +622,19 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
             opt = walk = null;
             drawForm();
             const kept = Object.keys(state.money[exchange().id] ?? {}).length ? '. Capital and charges stay as you set them' : '';
-            toast((version ? `Back to “${version.name}” as saved` : 'Back to the original settings') + kept);
+            toast((version ? `Back to “${version.name}” as saved` : cfg.anti ? 'Back to the anti strategy’s default settings' : 'Back to the original settings') + kept);
             if (!sameConfig(was, cfg) || dirty || error) void run();
+        } else if (act === 'guard') {
+            changed({ ...cfg, anti: 'same' }, true);
+            void run();
         } else if (act === 'save') void save();
         else if (act === 'export') {
             if (!res) return toast('Run the backtest first', true);
-            const name = sameConfig(made.cfg, originalConfig(id)) ? 'Original' : version && sameConfig(made.cfg, version.config) ? version.name : 'Changed settings';
-            download(`${d.id}_${slug(marketLabel())}_${tfLabel(made.cfg.tf)}_results.csv`, resultsCsv(d, made.cfg, made.money, res, name), 'text/csv');
+            const name = isWritten(made.cfg) ? (made.cfg.anti ? 'Anti strategy' : 'Original') : version && sameConfig(made.cfg, version.config) ? version.name : 'Changed settings';
+            download(`${fileName(made.cfg)}_results.csv`, resultsCsv(d, made.cfg, made.money, res, name), 'text/csv');
             toast(dirty ? 'Downloaded the last run, without your newest changes' : 'Results downloaded');
         } else if (act === 'trades-csv') {
-            if (res) download(`${d.id}_${slug(marketLabel())}_${tfLabel(made.cfg.tf)}_trades.csv`, tradesCsv(res.trades), 'text/csv');
+            if (res) download(`${fileName(made.cfg)}_trades.csv`, tradesCsv(res.trades), 'text/csv');
         } else if (act === 'market') {
             void pickMarket().then((ok) => {
                 if (ok) marketChanged();
@@ -581,14 +649,14 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
         else if (act === 'use' && opt?.best) useConfig({ ...apply(cfg, opt.axes, opt.best.values), fitTo: opt.cut2 });
         else if (act === 'copy-pine') void copy(pine()).then((ok) => toast(ok ? 'Pine Script copied' : 'Copying was blocked. Select the text and copy it.', !ok));
         else if (act === 'save-pine') {
-            download(`${d.id}_${slug(d.name)}.pine`, pine(), 'text/plain');
+            download(`${d.id}_${slug(titleOf(d, !!cfg.anti))}.pine`, pine(), 'text/plain');
             toast('Pine Script downloaded');
         } else if (act === 'drop' && version) {
             void dialog('Delete this version?', `<p>“${esc(version.name)}” will be removed from this browser. The original strategy is not affected.</p><footer><button type="button" class="btn" data-close>Keep it</button><button type="button" class="btn bad" id="dl-ok">Delete version</button></footer>`, (dlg, close) => $('#dl-ok', dlg).addEventListener('click', () => close('yes'))).then(async (yes) => {
                 if (!yes) return;
                 await dropVersion(version.key);
                 toast('Version deleted');
-                location.hash = `#/${id}`;
+                location.hash = linkTo(id, !!cfg.anti);
             });
         }
     });
@@ -608,7 +676,7 @@ export function backtestPage(root: HTMLElement, id: string, versionKey: string |
     root.addEventListener('change', (e) => {
         const t = e.target as HTMLInputElement;
         if (t.id === 'bt-ver') {
-            location.hash = t.value ? `#/${id}/${t.value}` : `#/${id}`;
+            location.hash = t.value ? `#/${id}/${t.value}` : linkTo(id, !!cfg.anti);
             return;
         }
         if (t.dataset.k) {

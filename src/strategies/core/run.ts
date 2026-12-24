@@ -109,15 +109,20 @@ export function evaluate(d: StrategyDef, c: StrategyConfig, m: Market): Evaluato
 export function simInput(ev: Evaluator, c: StrategyConfig, m: Market, money: MoneySettings): SimInput {
     const none = new Float64Array(0);
     const clock = clockColumns(m.ctx.bars, m.ex, c);
+    const buy = { go: ev.column('goLong'), exit: ev.column('exitLong'), stop: ev.column('stopDistLong') ?? none, target: ev.column('targetDistLong') };
+    const sell = { go: ev.column('goShort'), exit: ev.column('exitShort'), stop: ev.column('stopDistShort') ?? none, target: ev.column('targetDistShort') };
+    // An anti strategy with the original's stop and target sizes is the same trade with its direction
+    // turned round, so each side simply reads the other side's rules.
+    const [long, short] = c.anti === 'same' ? [sell, buy] : [buy, sell];
     return {
-        goLong: ev.column('goLong'),
-        goShort: ev.column('goShort'),
-        exitLong: ev.column('exitLong'),
-        exitShort: ev.column('exitShort'),
-        stopL: ev.column('stopDistLong') ?? none,
-        stopS: ev.column('stopDistShort') ?? none,
-        tgtL: ev.column('targetDistLong'),
-        tgtS: ev.column('targetDistShort'),
+        goLong: long.go,
+        goShort: short.go,
+        exitLong: long.exit,
+        exitShort: short.exit,
+        stopL: long.stop,
+        stopS: short.stop,
+        tgtL: long.target,
+        tgtS: short.target,
         trail: ev.column('trailDist'),
         trailStart: c.trailStart,
         maxBars: c.limit,
@@ -132,6 +137,7 @@ export function simInput(ev: Evaluator, c: StrategyConfig, m: Market, money: Mon
         qtyStep: m.qtyStep,
         pointValue: m.pointValue,
         intrabar: money.intrabar,
+        mirror: c.anti === 'swap',
     };
 }
 

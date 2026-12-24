@@ -1,5 +1,6 @@
 /** The settings form on the backtest page. */
 import { higherOptions, withTimeframe, type StrategyConfig } from '../core/config';
+import { hasTarget, lossFactor, num, riskLabels } from '../core/describe';
 import { SESSIONS, TIMEFRAMES, clock, parseClock, tfLabel, type Charges, type SessionId } from '../core/markets';
 import type { StrategyDef } from '../core/types';
 import type { SizingMode } from '../core/engine';
@@ -45,6 +46,11 @@ export function settingsForm(d: StrategyDef, c: StrategyConfig, range: Range, da
     const ses = (Object.entries(SESSIONS) as [SessionId, (typeof SESSIONS)[SessionId]][]).find(([, s]) => s.start === c.start && s.end === c.end)?.[0] ?? 'custom';
     const t = d.target.type;
     const f = c.filters;
+    const label = riskLabels(d, c);
+    const swap = c.anti === 'swap';
+    const loss = lossFactor(d, c);
+    const sizeLabel = swap && c.sizing.mode === 'risk' ? 'Risk of the original trade, % of capital' : SIZE_LABEL[c.sizing.mode];
+    const sizeHint = !swap || c.sizing.mode !== 'risk' ? '' : `The position is as large as the original’s. ${!hasTarget(d, c) ? 'With no stop-loss, one trade can lose more than this' : loss ? `A stop-loss here costs ${num(loss, 2)} × this` : 'A stop-loss here can cost more or less than this'}`;
     const files = state.series.filter((s) => s.source === 'csv' && s.key !== state.sel.symbol);
     const pairField = !d.pair
         ? ''
@@ -69,12 +75,13 @@ export function settingsForm(d: StrategyDef, c: StrategyConfig, range: Range, da
         ),
         group(
             'Stop, target and ATR',
-            field('ATR period', numBox('atrLen', c.atrLen, { min: 1, step: 1 })) +
-                field(d.stop.type === 'atr' ? 'Stop-loss, × ATR' : 'Room beyond the stop level, × ATR', numBox('stopX', c.stopX, { min: 0, step: 0.1 })) +
-                (t === 'none' ? '' : field(t === 'rr' ? 'Target, × stop distance' : t === 'atr' ? 'Target, × ATR' : 'Target, share of the way (1 = all)', numBox('targetX', c.targetX, { min: 0, step: 0.1 }), '0 turns the target off')) +
-                (t === 'level' ? field('Skip if target is closer than, × stop', numBox('minReward', c.minReward, { min: 0, step: 0.1 })) : '') +
-                field('Trailing stop, × ATR', numBox('trailX', c.trailX, { min: 0, step: 0.5 }), '0 turns it off') +
-                (c.trailX > 0 ? field('Start trailing after profit of, × risk', numBox('trailStart', c.trailStart, { min: 0, step: 0.5 })) : '') +
+            (c.anti ? field('Stop and target', pick('anti', c.anti, [['swap', 'Swap them (exact opposite)'], ['same', 'Keep the original’s distances']]), !swap ? 'Only buy and sell are turned round' : hasTarget(d, c) ? 'The original’s stop-loss is the target here, and its target is the stop-loss' : 'The original’s stop-loss is the target here. It has no target, so there is no stop-loss', true) : '') +
+                field('ATR period', numBox('atrLen', c.atrLen, { min: 1, step: 1 })) +
+                field(label.stopX, numBox('stopX', c.stopX, { min: 0, step: 0.1 })) +
+                (t === 'none' ? '' : field(label.targetX, numBox('targetX', c.targetX, { min: 0, step: 0.1 }), swap ? '0 = no stop-loss' : '0 turns the target off')) +
+                (t === 'level' ? field(label.minReward, numBox('minReward', c.minReward, { min: 0, step: 0.1 })) : '') +
+                field(label.trailX, numBox('trailX', c.trailX, { min: 0, step: 0.5 }), '0 turns it off') +
+                (c.trailX > 0 ? field(label.trailStart, numBox('trailStart', c.trailStart, { min: 0, step: 0.5 })) : '') +
                 field('Close after, candles', numBox('limit', c.limit, { min: 0, step: 1 }), '0 means no limit') +
                 (d.sides === 'both' ? field('On an opposite signal', pick('opp', c.opp, [['reverse', 'Close and trade the other way'], ['exit', 'Only close'], ['ignore', 'Ignore it']]), '', true) : '') +
                 field('ATR bands on the chart, × ATR', numBox('bandX', c.bandX, { min: 0.1, step: 0.5 })),
@@ -84,7 +91,7 @@ export function settingsForm(d: StrategyDef, c: StrategyConfig, range: Range, da
         group(
             'Position size',
             field('Method', pick('size.mode', c.sizing.mode, [['risk', 'Risk a fixed % per trade'], ['equity', '% of capital'], ['cash', 'Fixed money'], ['qty', 'Fixed quantity']]), '', true) +
-                field(SIZE_LABEL[c.sizing.mode], numBox('size.value', c.sizing.value, { min: 0 })) +
+                field(sizeLabel, numBox('size.value', c.sizing.value, { min: 0 }), sizeHint) +
                 field('Largest position, × capital', numBox('size.maxLev', c.sizing.maxLev, { min: 0.1, step: 0.5 }), 'Above 1 uses leverage'),
             open.has('size'),
             'size',
@@ -162,6 +169,7 @@ export function applySetting(d: StrategyDef, c: StrategyConfig, range: Range, k:
     }
     if (k === 'intraday') return { cfg: { ...c, intraday: raw === '1' }, redraw: true };
     if (k === 'sides') return { cfg: { ...c, sides: raw as StrategyConfig['sides'] }, redraw: false };
+    if (k === 'anti') return { cfg: { ...c, anti: raw as StrategyConfig['anti'] }, redraw: true };
     if (k === 'opp') return { cfg: { ...c, opp: raw as StrategyConfig['opp'] }, redraw: false };
     if (k === 'size.mode') {
         const mode = raw as SizingMode;

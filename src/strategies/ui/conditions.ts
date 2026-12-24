@@ -1,14 +1,16 @@
 /** Which strategies did best in each kind of market, and what the market is like right now. */
 import { classify } from '../core/classify';
+import { titleOf } from '../core/describe';
 import { REGIMES, REGIME_IDS, type RegimeId } from '../core/regime';
 import type { StrategyDef } from '../core/types';
 import { ask } from '../engineClient';
 import { onRun, run, runAll, stopAll } from '../runAll';
-import { STRATEGIES, ensure, isSample, marketLabel, sourceLabel, state } from '../store';
+import { STRATEGIES, ensure, isSample, marketLabel, resultOf, sourceLabel, testedCount } from '../store';
 import type { NowResult } from '../worker';
 import { chip, filterByRegime } from './dashboard';
 import { esc, fixed, fullStamp, icon, on, pct, plainPct, price, tone } from './dom';
 import { pickMarket } from './picker';
+import { carryWay, conditionsLink, linkTo, listLink, waysSwitch, type Figure } from './ways';
 
 /** Fewer trades than this in one kind of market say little. */
 const LEAST = 15;
@@ -24,14 +26,15 @@ const IS: Record<RegimeId, string> = {
     volDn: 'volume is low',
 };
 
-function best(id: RegimeId): { d: StrategyDef; n: number; win: number; pf: number; r: number }[] {
+function best(id: RegimeId, anti: boolean): { d: StrategyDef; n: number; win: number; pf: number; r: number }[] {
     return STRATEGIES.flatMap((d) => {
-        const g = state.results.get(d.id)?.summary.regimes[id];
+        const g = resultOf(d.id, anti)?.summary.regimes[id];
         return g && g.trades >= LEAST && g.net > 0 ? [{ d, n: g.trades, win: g.winRate, pf: g.profitFactor, r: g.expectancyR }] : [];
     }).sort((a, b) => b.r - a.r);
 }
 
-export function conditionsPage(view: HTMLElement): () => void {
+export function conditionsPage(view: HTMLElement, against: boolean): () => void {
+    let anti = against;
     let gone = false;
     let now: NowResult | null = null;
     let nowText = '';
@@ -39,30 +42,38 @@ export function conditionsPage(view: HTMLElement): () => void {
     let turn = 0;
 
     const card = (id: RegimeId): string => {
-        const list = best(id);
+        const list = best(id, anti);
         const live = now?.regimes.includes(id) ?? false;
         const made = STRATEGIES.filter((d) => d.good.includes(id));
-        const body = !state.results.size
-            ? `<p class="quiet">Not tested on this market yet. These ${made.length} are built for it:</p><p class="links">${made.slice(0, 8).map((d) => `<a href="#/${d.id}">${esc(d.name)}</a>`).join(', ')}${made.length > 8 ? ` and ${made.length - 8} more` : ''}</p>`
+        const body = !testedCount(anti)
+            ? anti
+                ? '<p class="quiet">Not tested the other way round on this market yet.</p>'
+                : `<p class="quiet">Not tested on this market yet. These ${made.length} are built for it:</p><p class="links">${made.slice(0, 8).map((d) => `<a href="#/${d.id}">${esc(d.name)}</a>`).join(', ')}${made.length > 8 ? ` and ${made.length - 8} more` : ''}</p>`
             : !list.length
-              ? `<p class="quiet">No strategy made money here over at least ${LEAST} trades.</p>`
+              ? `<p class="quiet">No ${anti ? 'anti strategy' : 'strategy'} made money here over at least ${LEAST} trades.</p>`
               : `<table class="grid slim"><thead><tr><th>Strategy</th><th class="num">Average trade</th><th class="num">Win rate</th><th class="num">Profit factor</th><th class="num">Trades</th></tr></thead><tbody>${list
                     .slice(0, SHOWN)
-                    .map((x) => `<tr data-open="${x.d.id}"><td class="name"><a href="#/${x.d.id}">${esc(x.d.name)}</a> ${chip(classify(state.results.get(x.d.id)!.summary))}</td><td class="num up">${fixed(x.r)} R</td><td class="num">${plainPct(x.win, 0)}</td><td class="num">${fixed(x.pf)}</td><td class="num">${x.n}</td></tr>`)
+                    .map((x) => `<tr data-open="${x.d.id}"><td class="name"><a href="${linkTo(x.d.id, anti)}">${esc(titleOf(x.d, anti))}</a> ${chip(classify(resultOf(x.d.id, anti)!.summary))}</td><td class="num up">${fixed(x.r)} R</td><td class="num">${plainPct(x.win, 0)}</td><td class="num">${fixed(x.pf)}</td><td class="num">${x.n}</td></tr>`)
                     .join('')}</tbody></table>${list.length > SHOWN ? `<button type="button" class="link" data-regime="${id}">See all ${list.length} that made money here</button>` : ''}`;
         return `<section class="cond${live ? ' live' : ''}"><h2>${REGIMES[id].label}${live ? ' <span class="chip now">Now</span>' : ''}</h2><p class="quiet">${esc(REGIMES[id].how)}</p>${body}</section>`;
+    };
+
+    const figure = (way: boolean): Figure => {
+        const n = testedCount(way);
+        return { text: n ? `${n} tested` : 'Not tested' };
     };
 
     const draw = (): void => {
         const trend = now?.regimes.find((r) => r === 'up' || r === 'down' || r === 'side');
         const rest = now?.regimes.filter((r) => r !== trend) ?? [];
         const order = [...REGIME_IDS].sort((a, b) => Number(now?.regimes.includes(b) ?? false) - Number(now?.regimes.includes(a) ?? false));
-        view.innerHTML = `<section id="head"><div class="title"><h1>Market conditions</h1><p>Which strategies made the most per trade in each kind of market, on ${esc(marketLabel())} (${esc(sourceLabel())}), after charges.</p></div>
+        view.innerHTML = `<section id="head"><div class="title"><h1>Market conditions</h1><p>Which ${anti ? 'anti strategies' : 'strategies'} made the most per trade in each kind of market, on ${esc(marketLabel())} (${esc(sourceLabel())}), after charges.</p></div>
             <div class="acts"><button type="button" class="btn market" data-act="market"><b>${esc(marketLabel())}</b>${icon('down')}</button>${
-                run.running ? '<button type="button" class="btn" data-act="stop">Stop</button>' : state.results.size < 90 ? '<button type="button" class="btn primary" data-act="run">Test all 100</button>' : ''
+                run.running ? '<button type="button" class="btn" data-act="stop">Stop</button>' : testedCount(anti) < 90 ? '<button type="button" class="btn primary" data-act="run">Test all 100</button>' : ''
             }</div>
             ${run.running || run.error ? `<div class="progress${run.error ? ' bad' : ''}" role="status"><div style="width:${Math.max(2, run.progress * 100).toFixed(1)}%"></div><span>${esc(run.error || run.text)}</span></div>` : ''}
-            ${isSample() ? '<p class="warnbar">Sample data: these prices are made up. The results show how the page works and say nothing about real performance.</p>' : ''}</section>
+            ${isSample() ? '<p class="warnbar">Sample data: these prices are made up. The results show how the page works and say nothing about real performance.</p>' : ''}
+            ${waysSwitch(anti, figure(false), figure(true))}</section>
             <section class="nowbar">${
                 now
                     ? `<p><b>${esc(marketLabel())} is ${IS[trend ?? 'side']}</b>${rest.length ? `, and ${rest.map((r) => IS[r]).join(' and ')}` : ', with normal volatility and volume'}.</p><p class="quiet">${price(now.price, tick)}, <span class="${tone(now.change24)}">${pct(now.change24)}</span> in 24 hours. Read from the hourly candle that started ${fullStamp(now.time)} IST.</p>`
@@ -94,7 +105,17 @@ export function conditionsPage(view: HTMLElement): () => void {
 
     draw();
     void read();
+    carryWay(anti);
 
+    on(view, 'click', '[data-way]', (b) => {
+        const next = b.dataset.way === 'anti';
+        if (next === anti) return;
+        anti = next;
+        history.replaceState(null, '', conditionsLink(anti));
+        carryWay(anti);
+        draw();
+        view.querySelector<HTMLButtonElement>('.ways [aria-pressed="true"]')?.focus();
+    });
     on(view, 'click', '[data-act]', (b) => {
         if (b.dataset.act === 'run') void runAll();
         else if (b.dataset.act === 'stop') stopAll();
@@ -107,10 +128,10 @@ export function conditionsPage(view: HTMLElement): () => void {
     });
     on(view, 'click', '[data-regime]', (b) => {
         filterByRegime(b.dataset.regime as RegimeId);
-        location.hash = '#/';
+        location.hash = listLink(anti);
     });
     on(view, 'click', 'tr[data-open]', (tr, e) => {
-        if (!(e.target as Element).closest('a')) location.hash = `#/${tr.dataset.open}`;
+        if (!(e.target as Element).closest('a')) location.hash = linkTo(tr.dataset.open!, anti);
     });
     const off = onRun(draw, 400);
     return () => {
