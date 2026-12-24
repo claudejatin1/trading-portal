@@ -1,14 +1,14 @@
 /** Runs backtests off the main thread so the page stays responsive. */
 import { DAY, resample, tradingDay, type Bars } from './core/bars';
 import { classify, type Verdict } from './core/classify';
-import type { StrategyConfig } from './core/config';
+import { opposite, type StrategyConfig } from './core/config';
 import type { Trade } from './core/engine';
 import { parseExpr } from './core/lang';
 import { EXCHANGES, anchorMin, type ChargeParts, type ExchangeId } from './core/markets';
 import { monthly, thin, type MonthReturn, type Stats } from './core/metrics';
 import { optimize, walkForward, type Axis, type OptimizeResult, type WalkResult } from './core/optimize';
 import { regimeAt, regimes, type RegimeId, type RegimeStat } from './core/regime';
-import { backtest, evaluate, makeMarket, type Market, type MoneySettings } from './core/run';
+import { backtest, evaluate, makeMarket, type Backtest, type Market, type MoneySettings } from './core/run';
 import { byId } from './defs/index';
 
 export interface MarketSpec {
@@ -36,7 +36,15 @@ export interface Line {
     data: Float64Array;
 }
 
+/** The two ways of trading the same signals: as written, and against them. */
+export interface BothWays {
+    original: Summary;
+    anti: Summary;
+}
+
 export interface FullResult extends Summary {
+    /** The same signals traded the other way round, with what that would have cost. */
+    other: Summary & { parts: ChargeParts };
     trades: Trade[];
     open: Trade | null;
     curve: { t: number[]; v: number[] };
@@ -56,8 +64,9 @@ export interface FullResult extends Summary {
 
 export type Request =
     | { type: 'market'; spec: MarketSpec; bases: Bars[]; pair: Bars[] }
-    | { type: 'run'; config: StrategyConfig; money: MoneySettings; from?: number; to?: number }
-    | { type: 'summary'; config: StrategyConfig; money: MoneySettings; from?: number; to?: number }
+    /** `other` is the same configuration turned round: see `opposite`. */
+    | { type: 'run'; config: StrategyConfig; other: StrategyConfig; money: MoneySettings; from?: number; to?: number }
+    | { type: 'both'; config: StrategyConfig; money: MoneySettings }
     | { type: 'optimize'; config: StrategyConfig; money: MoneySettings; axes: Axis[]; max: number; from?: number; to?: number }
     | { type: 'walk'; config: StrategyConfig; money: MoneySettings; axes: Axis[]; max: number; folds: number; from?: number; to?: number }
     | { type: 'now'; tf: number }
@@ -123,6 +132,8 @@ function lines(ev: ReturnType<typeof evaluate>, text: string | undefined): Line[
         });
 }
 
+const summary = (b: Backtest): Summary => ({ all: b.all, inS: b.inS, outS: b.outS, windows: b.windows, regimes: b.regimes, verdict: classify(b), tooSmall: b.sim.tooSmall });
+
 const range = (m: Market, from?: number, to?: number): [number, number] => {
     const t = m.ctx.bars.time;
     let a = 0;
@@ -144,30 +155,30 @@ async function handle(id: number, r: Request, post: (x: Reply, move?: Transferab
         case 'cancel':
             stopped.add(r.target);
             return true;
-        case 'summary': {
-            const b = backtest(def(r.config), r.config, market(r.config.tf), r.money, { from: r.from, to: r.to });
-            return { all: b.all, inS: b.inS, outS: b.outS, windows: b.windows, regimes: b.regimes, verdict: classify(b), tooSmall: b.sim.tooSmall } satisfies Summary;
+        case 'both': {
+            // Both ways read the same signals, so the rules are worked out once.
+            const d = def(r.config);
+            const m = market(r.config.tf);
+            const ev = evaluate(d, r.config, m);
+            const test = (c: StrategyConfig): Summary => summary(backtest(d, c, m, r.money, { ev }));
+            return { original: test(r.config), anti: test(opposite(r.config)) } satisfies BothWays;
         }
         case 'run': {
             const d = def(r.config);
             const m = market(r.config.tf);
             const ev = evaluate(d, r.config, m);
             const b = backtest(d, r.config, m, r.money, { from: r.from, to: r.to, detail: true, ev });
+            const o = backtest(d, r.other, m, r.money, { from: r.from, to: r.to, ev });
             const src = m.ctx.bars;
             const out: FullResult = {
-                all: b.all,
-                inS: b.inS,
-                outS: b.outS,
-                windows: b.windows,
-                regimes: b.regimes,
-                verdict: classify(b),
+                ...summary(b),
+                other: { ...summary(o), parts: o.sim.parts },
                 trades: b.sim.trades,
                 open: b.sim.open,
                 curve: thin(src, b.sim),
                 months: monthly(src, b.sim, r.money.capital),
                 parts: b.sim.parts,
                 splitTime: src.time[Math.min(b.splitIdx, src.n - 1)]!,
-                tooSmall: b.sim.tooSmall,
                 unclear: b.sim.unclear,
                 ruined: b.sim.ruined,
                 bars: { ...src, time: src.time.slice(), open: src.open.slice(), high: src.high.slice(), low: src.low.slice(), close: src.close.slice(), volume: src.volume.slice() },

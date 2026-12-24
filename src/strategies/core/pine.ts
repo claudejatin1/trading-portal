@@ -1,6 +1,6 @@
 /** Prints a strategy configuration as a TradingView Pine Script v6 strategy. */
-import { program, ruleParams, type StrategyConfig } from './config';
-import { entryRules, exitRules, num, sidesOf } from './describe';
+import { program, ruleParams, signalSides, type StrategyConfig } from './config';
+import { entryRules, exitRules, num, riskLabels, sidesOf, titleOf } from './describe';
 import { LIB } from './library';
 import { walk, type Node, type Stmt } from './lang';
 import { clock, flatPct, hoursOn, tfEach, type Charges, type Exchange } from './markets';
@@ -74,8 +74,16 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
     const prog = program(d, c);
     const params = ruleParams(c);
     const sides = sidesOf(d, c);
-    const longs = sides.includes('long');
-    const shorts = sides.includes('short');
+    // Buy and sell signals in use, and the side taken on each. An anti strategy takes the other one.
+    const signals = signalSides(d, c);
+    const longs = signals !== 'short';
+    const shorts = signals !== 'long';
+    const swap = c.anti === 'swap';
+    const taken = (up: boolean): boolean => (c.anti ? !up : up);
+    const word = (up: boolean): 'Long' | 'Short' => (up ? 'Long' : 'Short');
+    /** The trade that a buy (or sell) signal opened is running. */
+    const running = (up: boolean): string => `posSize ${taken(up) ? '>' : '<'} 0`;
+    const shut = (up: boolean, why: string): string => `    strategy.close("${word(taken(up))}", comment = "${why}")`;
 
     // What the rules mention decides which inputs, clock values and helpers are printed.
     const used = new Set<string>();
@@ -105,10 +113,11 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
     const head = (t: string): void => add('', `// ── ${t} ${'─'.repeat(Math.max(3, 70 - t.length))}`);
 
     add('//@version=6');
-    add(`// ${d.id} · ${d.name}${o.version && o.version !== 'Original' ? ` (${o.version})` : ''}`);
-    add(`// ${d.idea}`, '//');
+    add(`// ${d.id} · ${titleOf(d, !!c.anti)}${o.version && o.version !== 'Original' ? ` (${o.version})` : ''}`);
+    if (c.anti) add('// Trades against every signal: it sells where the original buys and buys where the original sells.');
+    add(`// ${c.anti ? 'The original: ' : ''}${d.idea}`, '//');
     for (const s of sides) {
-        add(`// ${s === 'long' ? 'BUY' : 'SELL'} when all of these are true on a closed candle:`);
+        add(`// ${s === 'long' ? 'BUY' : 'SELL'} when all of these are true on a closed candle${c.anti ? ` (the original ${s === 'long' ? 'sells' : 'buys'} here)` : ''}:`);
         for (const r of entryRules(d, c, s)) add(`//   - ${r}`);
     }
     add('//', '// Leaving a trade:');
@@ -119,7 +128,7 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
     add(`// Charges are the average per side for ${o.ex.name}. This is a test tool, not advice: past results`);
     add('// do not promise future ones.');
     add(
-        `strategy(${q(`${d.id} ${d.name}`)}, overlay = true, initial_capital = ${o.capital}, default_qty_type = strategy.fixed, default_qty_value = 1, commission_type = strategy.commission.percent, commission_value = ${num(commission, 5)}, slippage = ${slipTicks}, margin_long = 0, margin_short = 0, process_orders_on_close = false, calc_on_every_tick = false)`,
+        `strategy(${q(`${d.id} ${titleOf(d, !!c.anti)}`)}, overlay = true, initial_capital = ${o.capital}, default_qty_type = strategy.fixed, default_qty_value = 1, commission_type = strategy.commission.percent, commission_value = ${num(commission, 5)}, slippage = ${slipTicks}, margin_long = 0, margin_short = 0, process_orders_on_close = false, calc_on_every_tick = false)`,
     );
 
     head('Settings');
@@ -132,12 +141,13 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
         else add(`${p.key}Clock = input.int(${hhmm(v)}, ${q(`${p.label} (IST, HHMM)`)}, group = "Strategy")`);
     }
     if (calls.has('pair')) add(`otherSymbol = input.symbol(${q(o.pairSymbol ?? 'BINANCE:ETHUSDT')}, "Second market", group = "Strategy")`);
+    const label = riskLabels(d, c);
     const riskInputs: [string, string, boolean][] = [
         ['atrLen', 'ATR period', true],
-        ['stopX', d.stop.type === 'atr' ? 'Stop-loss, × ATR' : 'Room beyond the stop level, × ATR', false],
-        ['targetX', d.target.type === 'rr' ? 'Target, × stop distance' : d.target.type === 'atr' ? 'Target, × ATR' : 'Target, share of the way to the level', false],
-        ['trailX', 'Trailing stop, × ATR', false],
-        ['minReward', 'Least target, × stop distance', false],
+        ['stopX', label.stopX, false],
+        ['targetX', label.targetX, false],
+        ['trailX', label.trailX, false],
+        ['minReward', label.minReward, false],
         ['fTrend', 'Filter: trend EMA', true],
         ['fAdxMin', 'Filter: least ADX', false],
         ['fVolX', 'Filter: least volume, × average', false],
@@ -150,7 +160,7 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
         const group = key[0] === 'f' && key !== 'fast' ? 'Filters' : 'Risk';
         add(int ? `${key} = input.int(${params[key]}, ${q(label)}, minval = 1, group = "${group}")` : `${key} = input.float(${fl(params[key]!)}, ${q(label)}, minval = 0, step = 0.1, group = "${group}")`);
     }
-    if (c.trailX > 0) add(`trailStart = input.float(${fl(c.trailStart)}, "Start trailing after profit of, × first risk", minval = 0, step = 0.5, group = "Risk")`);
+    if (c.trailX > 0) add(`trailStart = input.float(${fl(c.trailStart)}, ${q(label.trailStart)}, minval = 0, step = 0.5, group = "Risk")`);
     if (c.limit > 0) add(`maxCandles = input.int(${c.limit}, "Close after, candles", minval = 1, group = "Risk")`);
     add(`fromClock = input.int(${hhmm(start)}, "New trades from (IST, HHMM)", group = "Time")`);
     add(`toClock = input.int(${hhmm(c.end)}, "New trades until (IST, HHMM)", group = "Time")`);
@@ -208,44 +218,56 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
     add('var float stopTicks = na', 'var float goalTicks = na', 'var float firstRisk = na', 'var float stopNow = na', 'var float goalNow = na', 'var float bestPrice = na');
     add('posSize = strategy.position_size', 'avgPrice = strategy.position_avg_price');
     add('justIn = posSize != 0 and (posSize[1] == 0 or posSize * posSize[1] < 0)');
-    add('if justIn', '    sgn = posSize > 0 ? 1 : -1', '    firstRisk := stopTicks * syminfo.mintick', '    stopNow := avgPrice - sgn * firstRisk', '    goalNow := avgPrice + sgn * goalTicks * syminfo.mintick', '    bestPrice := avgPrice');
+    if (swap) {
+        add('// The original trade\'s stop-loss is the target here, and its target is the stop-loss');
+        add('if justIn', '    sgn = posSize > 0 ? 1 : -1', '    firstRisk := goalTicks * syminfo.mintick', '    stopNow := avgPrice - sgn * stopTicks * syminfo.mintick', '    goalNow := avgPrice + sgn * firstRisk', '    bestPrice := avgPrice');
+    } else add('if justIn', '    sgn = posSize > 0 ? 1 : -1', '    firstRisk := stopTicks * syminfo.mintick', '    stopNow := avgPrice - sgn * firstRisk', '    goalNow := avgPrice + sgn * goalTicks * syminfo.mintick', '    bestPrice := avgPrice');
     if (c.trailX > 0) {
-        add('// The trailing stop moves on candle closes only and never backwards');
-        if (longs) {
-            add('if posSize > 0', '    bestPrice := math.max(bestPrice, high)');
-            add('    if bestPrice - avgPrice >= trailStart * firstRisk', '        stopNow := math.max(stopNow, math.floor((bestPrice - trailDist) / syminfo.mintick + 0.0001) * syminfo.mintick)');
-            add('    strategy.exit("Exit long", "Long", stop = stopNow, limit = goalNow, comment_loss = "Stop", comment_profit = "Target")');
-        }
-        if (shorts) {
-            add('if posSize < 0', '    bestPrice := math.min(bestPrice, low)');
-            add('    if avgPrice - bestPrice >= trailStart * firstRisk', '        stopNow := math.min(stopNow, math.ceil((bestPrice + trailDist) / syminfo.mintick - 0.0001) * syminfo.mintick)');
-            add('    strategy.exit("Exit short", "Short", stop = stopNow, limit = goalNow, comment_loss = "Stop", comment_profit = "Target")');
-        }
+        add(swap ? '// This trade ends where the original\'s trailing stop is hit. That level moves on candle closes only' : '// The trailing stop moves on candle closes only and never backwards');
+        // The level trails the highest price under a buy and the lowest price over a sell. With stop and
+        // target swapped, that buy is the original's, so the trade really held is the other one.
+        const level = swap ? 'goalNow' : 'stopNow';
+        const trail = (up: boolean): void => {
+            const held = swap ? !up : up;
+            const name = word(held);
+            add(`if posSize ${held ? '>' : '<'} 0`, `    bestPrice := math.${up ? 'max(bestPrice, high)' : 'min(bestPrice, low)'}`);
+            add(`    if ${up ? 'bestPrice - avgPrice' : 'avgPrice - bestPrice'} >= trailStart * firstRisk`);
+            add(up ? `        ${level} := math.max(${level}, math.floor((bestPrice - trailDist) / syminfo.mintick + 0.0001) * syminfo.mintick)` : `        ${level} := math.min(${level}, math.ceil((bestPrice + trailDist) / syminfo.mintick - 0.0001) * syminfo.mintick)`);
+            add(`    strategy.exit("Exit ${name.toLowerCase()}", "${name}", stop = stopNow, limit = goalNow, comment_loss = "Stop", comment_profit = "${swap ? 'Original stop' : 'Target'}")`);
+        };
+        const flipped = c.anti === 'same';
+        if (flipped ? shorts : longs) trail(true);
+        if (flipped ? longs : shorts) trail(false);
     }
-    if (longs && defines.has('exitLong')) add('if posSize > 0 and exitLong', '    strategy.close("Long", comment = "Exit signal")');
-    if (shorts && defines.has('exitShort')) add('if posSize < 0 and exitShort', '    strategy.close("Short", comment = "Exit signal")');
+    if (longs && defines.has('exitLong')) add(`if ${running(true)} and exitLong`, shut(true, 'Exit signal'));
+    if (shorts && defines.has('exitShort')) add(`if ${running(false)} and exitShort`, shut(false, 'Exit signal'));
     if (c.limit > 0) add('if posSize != 0 and bar_index - strategy.opentrades.entry_bar_index(0) + 1 >= maxCandles', '    strategy.close_all(comment = "Time limit")');
     if (c.intraday) {
         add('if posSize != 0 and closing', '    strategy.close_all(comment = "Day end")');
         add('// A short trading day can end before the closing time above: leave on its last candle', 'if posSize != 0 and session.islastbar', '    strategy.close_all(comment = "Day end", immediately = true)');
     }
     if (longs && shorts && c.opp === 'exit') {
-        add('if posSize > 0 and goShort and not goLong', '    strategy.close("Long", comment = "Opposite")');
-        add('if posSize < 0 and goLong and not goShort', '    strategy.close("Short", comment = "Opposite")');
+        add(`if ${running(true)} and goShort and not goLong`, shut(true, 'Opposite'));
+        add(`if ${running(false)} and goLong and not goShort`, shut(false, 'Opposite'));
     }
-    const free = c.opp === 'reverse' ? { l: 'posSize <= 0', s: 'posSize >= 0' } : { l: 'posSize == 0', s: 'posSize == 0' };
     const entry = (up: boolean): void => {
-        const S = up ? 'Long' : 'Short';
-        const other = up ? 'Short' : 'Long';
-        const clash = longs && shorts ? ` and not go${other}` : '';
-        const hasGoal = defines.has(`targetDist${S}`);
-        add(`if go${S}${clash} and canEnter and ${up ? free.l : free.s} and stopDist${S} > 0`);
-        add(`    qty${S} = f_size(stopDist${S})`);
-        add(`    if qty${S} > 0`);
-        add(`        stopTicks := f_ticks(stopDist${S})`);
-        add(`        goalTicks := ${hasGoal ? `f_ticks(targetDist${S})` : 'na'}`);
-        add(`        strategy.entry("${S}", strategy.${up ? 'long' : 'short'}, qty = qty${S})`);
-        add(`        strategy.exit("Exit ${up ? 'long' : 'short'}", "${S}", loss = stopTicks${hasGoal ? ', profit = goalTicks' : ''}, comment_loss = "Stop"${hasGoal ? ', comment_profit = "Target"' : ''})`);
+        const S = word(up);
+        const T = word(taken(up));
+        const clash = longs && shorts ? ` and not go${word(!up)}` : '';
+        const free = c.opp !== 'reverse' ? 'posSize == 0' : taken(up) ? 'posSize <= 0' : 'posSize >= 0';
+        const far = defines.has(`targetDist${S}`);
+        const ticks = [`f_ticks(stopDist${S})`, far ? `f_ticks(targetDist${S})` : 'na'];
+        const [stop, goal] = swap ? [ticks[1]!, ticks[0]!] : [ticks[0]!, ticks[1]!];
+        const orders = [stop !== 'na' ? 'loss = stopTicks' : '', goal !== 'na' ? 'profit = goalTicks' : '', stop !== 'na' ? 'comment_loss = "Stop"' : '', goal !== 'na' ? 'comment_profit = "Target"' : ''].filter(Boolean).join(', ');
+        // The least distance usually keeps out a target on the wrong side of the price. Without one, say so.
+        const ahead = far && d.target.type === 'level' && !(c.minReward > 0) ? ` and targetDist${S} > 0` : '';
+        add(`if go${S}${clash} and canEnter and ${free} and stopDist${S} > 0${ahead}`);
+        add(`    qty${T} = f_size(stopDist${S})`);
+        add(`    if qty${T} > 0`);
+        add(`        stopTicks := ${stop}`);
+        add(`        goalTicks := ${goal}`);
+        add(`        strategy.entry("${T}", strategy.${T.toLowerCase()}, qty = qty${T})`);
+        add(`        strategy.exit("Exit ${T.toLowerCase()}", "${T}", ${orders})`);
     };
     if (longs) entry(true);
     if (shorts) entry(false);
@@ -263,7 +285,8 @@ export function toPine(d: StrategyDef, c: StrategyConfig, o: PineOptions): strin
     };
     lines(d.show, true);
     lines(d.osc, false);
-    add('plot(posSize != 0 ? stopNow : na, "Stop-loss", color = #ef5350, style = plot.style_linebr)');
-    if (defines.has('targetDistLong') || defines.has('targetDistShort')) add('plot(posSize != 0 ? goalNow : na, "Target", color = #26a69a, style = plot.style_linebr)');
+    const far = defines.has('targetDistLong') || defines.has('targetDistShort');
+    if (!swap || far) add('plot(posSize != 0 ? stopNow : na, "Stop-loss", color = #ef5350, style = plot.style_linebr)');
+    if (swap || far) add('plot(posSize != 0 ? goalNow : na, "Target", color = #26a69a, style = plot.style_linebr)');
     return L.join('\n') + '\n';
 }

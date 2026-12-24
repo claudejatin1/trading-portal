@@ -1,8 +1,8 @@
-/** Tests every strategy on the chosen market, slowest timeframes first because their data is smallest. */
+/** Tests every strategy on the chosen market, as written and the other way round, slowest timeframes first because their data is smallest. */
 import { baseFor } from './data/delta';
-import { STOPPED, STRATEGIES, canBuild, dataEpoch, ensure, money, originalConfig, saveResult, setupKey, state } from './store';
+import { STOPPED, STRATEGIES, canBuild, dataEpoch, deltaMarkets, ensure, money, originalConfig, saveResults, setupKey, state } from './store';
 import { ask } from './engineClient';
-import type { Summary } from './worker';
+import type { BothWays } from './worker';
 
 export interface RunState {
     running: boolean;
@@ -17,6 +17,31 @@ export interface RunState {
 
 export const run: RunState = { running: false, text: '', progress: 0, done: 0, error: '', skipped: new Map() };
 let abort: AbortController | null = null;
+
+/** A button is being pressed. Redrawing it at that moment would lose the press. */
+let pressing = false;
+let letGo = 0;
+window.addEventListener(
+    'pointerdown',
+    () => {
+        clearTimeout(letGo);
+        letGo = 0;
+        pressing = true;
+    },
+    true,
+);
+// The click itself comes just after the finger lifts.
+const release = (): void => {
+    letGo ||= window.setTimeout(() => {
+        letGo = 0;
+        pressing = false;
+    }, 80);
+};
+window.addEventListener('pointerup', release, true);
+window.addEventListener('pointercancel', release, true);
+// A menu or a dialog can swallow the release: moving with nothing held down shows that it is over.
+window.addEventListener('pointermove', (e) => void (pressing && !e.buttons && release()), true);
+
 const listeners = new Set<() => void>();
 /** Calls `fn` when the run moves on: at once the first time, then at most every `every` ms. */
 export function onRun(fn: () => void, every = 250): () => void {
@@ -27,7 +52,8 @@ export function onRun(fn: () => void, every = 250): () => void {
             again = true;
             return;
         }
-        fn();
+        if (pressing) again = true;
+        else fn();
         timer = window.setTimeout(() => {
             timer = 0;
             if (again) {
@@ -55,8 +81,10 @@ export async function runAll(): Promise<void> {
     Object.assign(run, { running: true, text: 'Starting', progress: 0, done: 0, error: '' });
     run.skipped.clear();
     tell();
-    const m = money();
     const started = dataEpoch();
+    // The market's own fee comes with the market list, so that is read before the charges are.
+    if (state.sel.kind === 'delta') await deltaMarkets().catch(() => {});
+    const m = money();
     const setup = setupKey();
     // Group by the candles they are built from, so results start appearing after the first small download.
     const groups = [60, 5, 1].map((b) => STRATEGIES.filter((s) => baseFor(s.tf) === b).sort((x, y) => Number(!!x.pair) - Number(!!y.pair) || x.tf - y.tf));
@@ -90,7 +118,7 @@ export async function runAll(): Promise<void> {
                 }
                 run.text = `Testing ${run.done + 1} of ${total}: ${s.name}`;
                 try {
-                    await saveResult(s.id, await ask<Summary>({ type: 'summary', config: originalConfig(s.id), money: m }), started, setup);
+                    await saveResults(s.id, await ask<BothWays>({ type: 'both', config: originalConfig(s.id), money: m }), started, setup);
                 } catch (e) {
                     run.skipped.set(s.id, e instanceof Error ? e.message : String(e));
                 }

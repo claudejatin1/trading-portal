@@ -13,9 +13,10 @@ import { chargeOrder, noParts, type ChargeParts, type Charges } from './markets'
 
 type Col = Float64Array;
 
-export type ExitReason = 'Stop-loss' | 'Trailing stop' | 'Target' | 'Exit signal' | 'Opposite signal' | 'Session end' | 'Time limit' | 'Still open';
+export type ExitReason = 'Stop-loss' | 'Trailing stop' | 'Target' | 'Original’s trail' | 'Exit signal' | 'Opposite signal' | 'Session end' | 'Time limit' | 'Still open';
 
 export interface Trade {
+    /** The side really traded: 1 bought, -1 sold. */
     side: 1 | -1;
     /** Candle whose close gave the signal. */
     signalIdx: number;
@@ -32,7 +33,7 @@ export interface Trade {
     gross: number;
     costs: number;
     net: number;
-    /** Net result as a multiple of the money first put at risk. */
+    /** Net result as a multiple of the money first put at risk. In a mirrored run: of the original trade's risk. */
     r: number;
     /** Net result as % of the position's value. */
     pct: number;
@@ -90,6 +91,12 @@ export interface SimInput {
      * 'path' guesses the route the way TradingView does (toward the nearer extreme first).
      */
     intrabar: 'worst' | 'path';
+    /**
+     * Take the other side of every trade. The rules, levels and timing stay those of the original trade;
+     * only the position is the opposite one. Where the original is stopped out, this one takes its
+     * profit, and where the original reaches its target, this one is stopped out.
+     */
+    mirror?: boolean;
 }
 
 export interface SimResult {
@@ -117,6 +124,9 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
     const { tick, qtyStep, pointValue: pv, charges, sizing, capital } = p;
     const slip = (charges.slippagePct + charges.spreadPct / 2) / 100;
     const worst = p.intrabar === 'worst';
+    // `pos` below is always the original trade's side. `way` turns it into the side really held.
+    const mirror = p.mirror === true;
+    const way = mirror ? -1 : 1;
     const EPS = 1e-4;
     const near = (x: number): number => (tick > 0 ? Math.round(x / tick) * tick : x);
     // Order prices sit on the price grid, rounded away from the market.
@@ -155,11 +165,11 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
     let nextExit: ExitReason | '' = '';
 
     const makeTrade = (i: number, px: number, reason: ExitReason, exitCost: number, unclear: boolean): Trade => {
-        const gross = pos * (px - entry) * qty * pv;
+        const gross = pos * way * (px - entry) * qty * pv;
         const costs = entryCost + exitCost;
         const net = gross - costs;
         return {
-            side: pos as 1 | -1,
+            side: (pos * way) as 1 | -1,
             signalIdx,
             entryIdx,
             exitIdx: i,
@@ -168,8 +178,8 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
             entry,
             exit: px,
             qty,
-            stop: firstStop,
-            target,
+            stop: mirror ? target : firstStop,
+            target: mirror ? firstStop : target,
             gross,
             costs,
             net,
@@ -183,9 +193,9 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
 
     /** Close the position. Market and stop orders pay slippage; a resting target order doesn't. */
     const exitAt = (i: number, price: number, market: boolean, reason: ExitReason, unclear = false): void => {
-        const px = market ? near(price * (1 - pos * slip)) : price;
+        const px = market ? near(price * (1 - pos * way * slip)) : price;
         if (market) parts.slippage += Math.abs(price - px) * qty * pv;
-        const cost = chargeOrder(charges, px * qty * pv, pos < 0, parts);
+        const cost = chargeOrder(charges, px * qty * pv, pos * way < 0, parts);
         const t = makeTrade(i, px, reason, cost, unclear);
         trades.push(t);
         cash += t.gross - cost;
@@ -205,9 +215,9 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
         if (nextDir && !pos) {
             pos = nextDir;
             qty = nextQty;
-            entry = near(o * (1 + pos * slip));
+            entry = near(o * (1 + pos * way * slip));
             parts.slippage += Math.abs(entry - o) * qty * pv;
-            entryCost = chargeOrder(charges, entry * qty * pv, pos > 0, parts);
+            entryCost = chargeOrder(charges, entry * qty * pv, pos * way > 0, parts);
             cash -= entryCost;
             entryIdx = i;
             signalIdx = nextSignal;
@@ -222,25 +232,29 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
         // ── inside the candle: stop and target ──
         if (pos) {
             if (stopLine) {
-                stopLine[i] = stop;
-                targetLine![i] = target;
+                stopLine[i] = mirror ? target : stop;
+                targetLine![i] = mirror ? stop : target;
             }
             const fresh = entryIdx === i;
-            const why: ExitReason = trailed ? 'Trailing stop' : 'Stop-loss';
+            // A stop fills at the market and slips; a target is a waiting order and doesn't. In a mirrored
+            // trade the original's stop is the target, so the two change places here.
+            const why: ExitReason = mirror ? (trailed ? 'Original’s trail' : 'Target') : trailed ? 'Trailing stop' : 'Stop-loss';
+            const goal: ExitReason = mirror ? 'Stop-loss' : 'Target';
             const against = pos > 0 ? l : h;
             const favour = pos > 0 ? h : l;
-            if (!fresh && pos * (o - stop) <= 0) exitAt(i, o, true, why);
-            else if (!fresh && pos * (o - target) >= 0) exitAt(i, o, false, 'Target');
+            if (!fresh && pos * (o - stop) <= 0) exitAt(i, o, !mirror, why);
+            else if (!fresh && pos * (o - target) >= 0) exitAt(i, o, mirror, goal);
             else {
                 const hitStop = pos * (against - stop) <= 0;
                 const hitTarget = pos * (favour - target) >= 0;
                 if (hitStop && hitTarget) {
                     const highFirst = Math.abs(h - o) <= Math.abs(o - l);
-                    const targetFirst = !worst && highFirst === pos > 0;
-                    if (targetFirst) exitAt(i, target, false, 'Target', true);
-                    else exitAt(i, stop, true, why, true);
-                } else if (hitStop) exitAt(i, stop, true, why);
-                else if (hitTarget) exitAt(i, target, false, 'Target');
+                    // The careful choice is whichever level loses for the side really held.
+                    const targetFirst = worst ? mirror : highFirst === pos > 0;
+                    if (targetFirst) exitAt(i, target, mirror, goal, true);
+                    else exitAt(i, stop, !mirror, why, true);
+                } else if (hitStop) exitAt(i, stop, !mirror, why);
+                else if (hitTarget) exitAt(i, target, mirror, goal);
             }
         }
 
@@ -260,7 +274,7 @@ export function simulate(b: Bars, p: SimInput, from = 0, to = b.n, detail = fals
         }
         const over = p.dayEnd !== null && p.dayEnd[i] === 1;
         if (over && pos) exitAt(i, c, true, 'Session end');
-        const eq = pos ? cash + pos * (c - entry) * qty * pv : cash;
+        const eq = pos ? cash + pos * way * (c - entry) * qty * pv : cash;
         equity[i - from] = eq;
         if (eq <= 0) {
             // Nothing left to trade with: close and stop.

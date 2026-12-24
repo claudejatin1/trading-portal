@@ -7,6 +7,7 @@
  * once, for the winner only.
  */
 import { higherOptions, type StrategyConfig } from './config';
+import { riskLabels } from './describe';
 import { evaluate, simInput, type Market, type MoneySettings } from './run';
 import { simulate } from './engine';
 import { computeStats, type Stats } from './metrics';
@@ -64,12 +65,13 @@ export function defaultAxes(d: StrategyDef, c: StrategyConfig): AxisRange[] {
     const x = (v: number, lo: number, hi: number): [number, number] => [Math.max(lo, round(Math.round(v * 0.5 * 2) / 2)), Math.min(hi, round(Math.round(v * 1.8 * 2) / 2))];
     out.push({ key: 'atrLen', label: 'ATR period', min: 7, max: 28, step: 7, on: false, int: true });
     const [s0, s1] = c.stopX > 0 ? x(c.stopX, 0.5, 6) : [0, 1];
-    out.push({ key: 'stopX', label: d.stop.type === 'atr' ? 'Stop-loss, × ATR' : 'Room beyond stop level, × ATR', min: s0, max: Math.max(s1, s0 + 0.5), step: 0.5, on: true, int: false });
+    const label = riskLabels(d, c);
+    out.push({ key: 'stopX', label: label.stopX, min: s0, max: Math.max(s1, s0 + 0.5), step: 0.5, on: true, int: false });
     if (d.target.type === 'rr' || d.target.type === 'atr') {
         const [t0, t1] = x(c.targetX, 0.5, 8);
-        out.push({ key: 'targetX', label: d.target.type === 'rr' ? 'Target, × stop distance' : 'Target, × ATR', min: t0, max: Math.max(t1, t0 + 0.5), step: 0.5, on: true, int: false });
+        out.push({ key: 'targetX', label: label.targetX, min: t0, max: Math.max(t1, t0 + 0.5), step: 0.5, on: true, int: false });
     }
-    out.push({ key: 'trailX', label: 'Trailing stop, × ATR (0 = off)', min: 0, max: 5, step: 1, on: c.trailX > 0, int: false });
+    out.push({ key: 'trailX', label: `${label.trailX} (0 = off)`, min: 0, max: 5, step: 1, on: c.trailX > 0, int: false });
     out.push({ key: 'f.trend', label: 'Extra filter: trend EMA', min: 0, max: 0, step: 0, choices: [0, 100, 200], on: false, int: true });
     out.push({ key: 'f.adxMin', label: 'Extra filter: least ADX', min: 0, max: 0, step: 0, choices: [0, 18, 25], on: false, int: true });
     out.push({ key: 'f.volX', label: 'Extra filter: least volume, × average', min: 0, max: 0, step: 0, choices: [0, 1.2, 1.6], on: false, int: false });

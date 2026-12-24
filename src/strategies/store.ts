@@ -1,6 +1,6 @@
 /** What the page remembers: the chosen market, money settings, results and saved versions. */
 import { DAY, MIN, fromRows, quality, type Bars, type Quality } from './core/bars';
-import { defaultConfig, type StrategyConfig } from './core/config';
+import { defaultConfig, opposite, type StrategyConfig } from './core/config';
 import { EXCHANGES, hoursOn, type Charges, type Exchange, type ExchangeId } from './core/markets';
 import type { MoneySettings } from './core/run';
 import { sampleRows } from './core/sample';
@@ -8,13 +8,14 @@ import { DEPTH, baseFor, delta, loadDelta, marketName, type DeltaMarket, type De
 import { all, get, put, remove, type StoredSeries } from './data/db';
 import { STRATEGIES, byId } from './defs/index';
 import { ask } from './engineClient';
-import type { MarketSpec, Summary } from './worker';
+import type { BothWays, MarketSpec, Summary } from './worker';
 
 export type Selection = { kind: 'delta'; symbol: string } | { kind: 'csv'; symbol: string } | { kind: 'sample'; symbol: 'SAMPLE' };
 
 export interface StoredResult {
     key: string;
     market: string;
+    /** See `resultId`. */
     id: string;
     summary: Summary;
     at: number;
@@ -57,6 +58,7 @@ export const state = {
     depth: (saved.depth && saved.depth in DEPTH ? saved.depth : 'standard') as Depth,
     pair: saved.pair ?? '',
     money: saved.money ?? {},
+    /** By `resultId`. */
     results: new Map<string, StoredResult>(),
     versions: [] as Version[],
     /** Files and downloads kept in this browser, newest first. */
@@ -249,18 +251,29 @@ export { marketName };
 
 // ── results and versions ───────────────────────────────────────────────────────────
 
+/** STR001 is the strategy as written, STR001-A the same signals traded the other way round. */
+const resultId = (id: string, anti: boolean): string => (anti ? `${id}-A` : id);
+export const resultOf = (id: string, anti: boolean): StoredResult | null => state.results.get(resultId(id, anti)) ?? null;
+/** How many strategies have a result for this way of trading. */
+export const testedCount = (anti: boolean): number => STRATEGIES.filter((s) => state.results.has(resultId(s.id, anti))).length;
+
 export async function loadResults(): Promise<void> {
     const key = marketKey();
-    state.results = new Map((await all<StoredResult>('results')).filter((r) => r.market === key && byId.has(r.id)).map((r) => [r.id, r]));
+    const known = new Set(STRATEGIES.flatMap((s) => [resultId(s.id, false), resultId(s.id, true)]));
+    state.results = new Map((await all<StoredResult>('results')).filter((r) => r.market === key && known.has(r.id)).map((r) => [r.id, r]));
 }
 
-/** `started` is the data epoch the test began in: a result that arrives after the market changed is dropped. */
-export async function saveResult(id: string, summary: Summary, started: number, setup: string): Promise<void> {
+/** `started` is the data epoch the test began in: results that arrive after the market changed are dropped. */
+export async function saveResults(strategy: string, found: Partial<BothWays>, started: number, setup: string): Promise<void> {
     if (started !== epoch) return;
     const market = marketKey();
-    const r: StoredResult = { key: `${market}|${id}`, market, id, summary, at: Date.now(), setup };
-    state.results.set(id, r);
-    await put('results', r);
+    const list = [false, true].flatMap((anti): StoredResult[] => {
+        const summary = anti ? found.anti : found.original;
+        const id = resultId(strategy, anti);
+        return summary ? [{ key: `${market}|${id}`, market, id, summary, at: Date.now(), setup }] : [];
+    });
+    for (const r of list) state.results.set(r.id, r);
+    for (const r of list) await put('results', r);
 }
 
 export async function loadAll(): Promise<void> {
@@ -298,10 +311,13 @@ export async function dropVersion(key: string): Promise<void> {
     await remove('versions', key);
 }
 
-/** The settings a strategy starts with on this market. The written defaults are never changed. */
-export function originalConfig(id: string): StrategyConfig {
+/**
+ * The settings a strategy starts with on this market, as written or with every signal traded the other
+ * way round. The written defaults are never changed.
+ */
+export function originalConfig(id: string, anti = false): StrategyConfig {
     const c = defaultConfig(byId.get(id)!);
     c.sizing.maxLev = exchange().leverage;
-    return c;
+    return anti ? opposite(c) : c;
 }
 export { STRATEGIES, byId };

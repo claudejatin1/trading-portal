@@ -26,6 +26,10 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
 
 - **Dashboard**: how each strategy did on the chosen market after charges, with search, filters and
   sorting. "Test all 100" downloads the candles once and keeps them in the browser.
+- **Anti strategy**: a switch on the dashboard and on every strategy trades each signal the other way
+  round. By default it is the exact opposite trade: same moment and size, with the original's stop-loss
+  as the target and its target as the stop-loss. The stop and target can also keep the original's
+  distances. "Test all 100" runs both ways.
 - **Backtest page**: every setting (timeframe, session, ATR period, stop, target, trailing stop,
   position size, filters, charges), price chart with trades, equity, drawdown, monthly returns, trade
   list, CSV export, comparison and saved versions. The original strategy is never overwritten.
