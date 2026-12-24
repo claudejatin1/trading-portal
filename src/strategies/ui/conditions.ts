@@ -1,7 +1,7 @@
 /** Which strategies did best in each kind of market, and what the market is like right now. */
 import { classify } from '../core/classify';
 import { titleOf } from '../core/describe';
-import { REGIMES, REGIME_IDS, type RegimeId } from '../core/regime';
+import { LEAST, REGIMES, REGIME_IDS, worked, type RegimeId } from '../core/regime';
 import type { StrategyDef } from '../core/types';
 import { ask } from '../engineClient';
 import { onRun, run, runAll, stopAll } from '../runAll';
@@ -12,8 +12,6 @@ import { esc, fixed, fullStamp, icon, on, pct, plainPct, price, tone } from './d
 import { pickMarket } from './picker';
 import { carryWay, conditionsLink, linkTo, listLink, waysSwitch, type Figure } from './ways';
 
-/** Fewer trades than this in one kind of market say little. */
-const LEAST = 15;
 const SHOWN = 5;
 
 const IS: Record<RegimeId, string> = {
@@ -29,7 +27,7 @@ const IS: Record<RegimeId, string> = {
 function best(id: RegimeId, anti: boolean): { d: StrategyDef; n: number; win: number; pf: number; r: number }[] {
     return STRATEGIES.flatMap((d) => {
         const g = resultOf(d.id, anti)?.summary.regimes[id];
-        return g && g.trades >= LEAST && g.net > 0 ? [{ d, n: g.trades, win: g.winRate, pf: g.profitFactor, r: g.expectancyR }] : [];
+        return g && worked(g) ? [{ d, n: g.trades, win: g.winRate, pf: g.profitFactor, r: g.expectancyR }] : [];
     }).sort((a, b) => b.r - a.r);
 }
 
@@ -45,12 +43,13 @@ export function conditionsPage(view: HTMLElement, against: boolean): () => void 
         const list = best(id, anti);
         const live = now?.regimes.includes(id) ?? false;
         const made = STRATEGIES.filter((d) => d.good.includes(id));
-        const body = !testedCount(anti)
+        const tested = testedCount(anti);
+        const body = !tested
             ? anti
                 ? '<p class="quiet">Not tested the other way round on this market yet.</p>'
                 : `<p class="quiet">Not tested on this market yet. These ${made.length} are built for it:</p><p class="links">${made.slice(0, 8).map((d) => `<a href="#/${d.id}">${esc(d.name)}</a>`).join(', ')}${made.length > 8 ? ` and ${made.length - 8} more` : ''}</p>`
             : !list.length
-              ? `<p class="quiet">No ${anti ? 'anti strategy' : 'strategy'} made money here over at least ${LEAST} trades.</p>`
+              ? `<p class="quiet">${tested < 90 ? `Only ${tested} of 100 tested so far, and none` : `No ${anti ? 'anti strategy' : 'strategy'}`} made money here over at least ${LEAST} trades.</p>`
               : `<table class="grid slim"><thead><tr><th>Strategy</th><th class="num">Average trade</th><th class="num">Win rate</th><th class="num">Profit factor</th><th class="num">Trades</th></tr></thead><tbody>${list
                     .slice(0, SHOWN)
                     .map((x) => `<tr data-open="${x.d.id}"><td class="name"><a href="${linkTo(x.d.id, anti)}">${esc(titleOf(x.d, anti))}</a> ${chip(classify(resultOf(x.d.id, anti)!.summary))}</td><td class="num up">${fixed(x.r)} R</td><td class="num">${plainPct(x.win, 0)}</td><td class="num">${fixed(x.pf)}</td><td class="num">${x.n}</td></tr>`)

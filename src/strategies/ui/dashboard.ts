@@ -3,7 +3,7 @@ import { classify, LIMITS, STATUS, type Status, type Verdict } from '../core/cla
 import { titleOf } from '../core/describe';
 import { BLOCKS, SESSIONS, TIMEFRAMES, hoursOn, sessionLabel, tfLabel } from '../core/markets';
 import type { Stats } from '../core/metrics';
-import { REGIMES, REGIME_IDS, type RegimeId } from '../core/regime';
+import { REGIMES, REGIME_IDS, worked, type RegimeId } from '../core/regime';
 import type { StrategyDef } from '../core/types';
 import { CATEGORIES } from '../defs/index';
 import { STRATEGIES, exchange, isSample, marketLabel, resultOf, setupKey, sourceLabel, type StoredResult } from '../store';
@@ -122,10 +122,9 @@ function visible(all: Row[]): Row[] {
         if (filters.status && filters.status !== 'profit' && filters.status !== 'loss' && v.status !== filters.status) return false;
         if (filters.regime) {
             const id = filters.regime as RegimeId;
-            const g = r?.summary.regimes[id];
             // Tested: it has to have made money in those conditions. Not tested: it has to be built for them,
             // which an anti strategy never is.
-            if (g && g.trades >= 15 ? g.net <= 0 : r || anti ? true : !d.good.includes(id)) return false;
+            if (r ? !worked(r.summary.regimes[id]) : anti || !d.good.includes(id)) return false;
         }
         if (filters.pf && !(s && s.trades && s.profitFactor >= Number(filters.pf))) return false;
         if (filters.dd && !(s && s.trades && s.maxDDPct <= Number(filters.dd))) return false;

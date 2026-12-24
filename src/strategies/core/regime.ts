@@ -76,6 +76,11 @@ export interface RegimeStat {
     profitFactor: number;
 }
 
+/** Fewer trades than this in one kind of market say little. */
+export const LEAST = 15;
+/** Made money in this kind of market, both in total and on the average trade. */
+export const worked = (g: RegimeStat | undefined): boolean => !!g && g.trades >= LEAST && g.net > 0 && g.expectancyR > 0;
+
 export function byRegime(t: RegimeTrack, trades: readonly Trade[]): Record<RegimeId, RegimeStat> {
     const acc = Object.fromEntries(REGIME_IDS.map((id) => [id, { n: 0, w: 0, gp: 0, gl: 0, r: 0 }])) as Record<RegimeId, { n: number; w: number; gp: number; gl: number; r: number }>;
     for (const tr of trades) {
