@@ -78,3 +78,12 @@ body.bt {
 .bt-actions button.secondary { background: #2a2e39; border-color: #2a2e39; color: #d1d4dc; }
 .bt-muted { color: #5d606b; }
 .bt-compare tbody tr:hover { background: #1a1e27; }
+
+.bt-settings .bt-check, .bt-check { display: inline-flex; flex-direction: row; white-space: nowrap; align-items: center; gap: 6px; color: #e0e3eb; cursor: pointer; font-size: 12.5px; }
+.bt-check input { margin: 0; }
+.bt-rr.off label:not(.bt-check), .bt-rr.off .bt-rr-note { display: none; }
+.bt-rr-note { grid-column: 1 / -1; margin: 0; color: #5d606b; font-size: 11.5px; line-height: 1.4; }
+.bt-sweep td small { display: block; color: #5d606b; font-size: 10.5px; }
+.bt-sweep td[data-r] { cursor: pointer; }
+.bt-sweep td.bt-best { font-weight: 700; }
+.bt-sweep td.bt-chosen { outline: 1px solid #2962ff; outline-offset: -2px; }

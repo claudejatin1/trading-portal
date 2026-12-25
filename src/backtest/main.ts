@@ -4,6 +4,7 @@ import { PineEngine } from '@luxalgo/vela-pinets';
 import type { ScriptRun, ScriptRunResult, StrategyTrade, Vela } from '@luxalgo/vela';
 import { DeltaProvider } from '../deltaProvider';
 import { STRATEGIES } from './strategies';
+import { applyRiskReward, riskRewardProps, RR_DEFAULTS, RR_SWEEP, type RiskRewardOptions } from './riskReward';
 import { computeMetrics, equityCurve, tradePct, type BacktestMetrics, type EquityPoint } from './metrics';
 
 const SOURCE_KEY = 'trading-portal.backtest.source';
@@ -27,6 +28,12 @@ const commissionEl = $<HTMLInputElement>('#commission');
 const barsEl = $<HTMLSelectElement>('#bars');
 const pane = (name: string) => $<HTMLDivElement>(`[data-pane="${name}"]`);
 
+const rrOnEl = $<HTMLInputElement>('#rrOn');
+const rrRatioEl = $<HTMLInputElement>('#rrRatio');
+const rrStopEl = $<HTMLInputElement>('#rrStop');
+const rrAtrEl = $<HTMLInputElement>('#rrAtr');
+const rrRiskEl = $<HTMLInputElement>('#rrRisk');
+const rrLevEl = $<HTMLInputElement>('#rrLev');
 const ideaEl = $<HTMLParagraphElement>('#idea');
 const compareBtn = $<HTMLButtonElement>('#compare');
 {
@@ -37,13 +44,16 @@ const compareBtn = $<HTMLButtonElement>('#compare');
 // ── editor + settings ──────────────────────────────────────────────────────────────
 
 for (const [i, ex] of STRATEGIES.entries()) exampleEl.add(new Option(`${i + 1}. ${ex.name}`, String(i)));
-const describeStrategy = (ex: (typeof STRATEGIES)[number]) => `${ex.idea}\nTested on 15m when added: ${ex.tested}`;
+const describeStrategy = (ex: (typeof STRATEGIES)[number]) =>
+    `${ex.idea}\nTested on 15m when added: ${ex.tested}\nWith fixed risk:reward (stop ${RR_DEFAULTS.stopX}×ATR(${RR_DEFAULTS.atrLen}), ${RR_DEFAULTS.riskPct}% risk): best ratio 1:${ex.rr}. ${ex.rrTested}`;
 function loadStrategy(i: number): void {
     const ex = STRATEGIES[i];
     if (!ex) return;
     sourceEl.value = ex.source;
     localStorage.setItem(SOURCE_KEY, sourceEl.value);
     ideaEl.textContent = describeStrategy(ex);
+    rrRatioEl.value = String(ex.rr);
+    saveSettings();
 }
 exampleEl.addEventListener('change', () => {
     const i = Number(exampleEl.value);
@@ -72,19 +82,73 @@ sourceEl.addEventListener('keydown', (e) => {
     }
 });
 
-const settingInputs = { capital: capitalEl, qtyPct: qtyPctEl, commission: commissionEl, bars: barsEl };
+const settingInputs: Record<string, HTMLInputElement | HTMLSelectElement> = {
+    capital: capitalEl,
+    qtyPct: qtyPctEl,
+    commission: commissionEl,
+    bars: barsEl,
+    rrOn: rrOnEl,
+    rrRatio: rrRatioEl,
+    rrStop: rrStopEl,
+    rrAtr: rrAtrEl,
+    rrRisk: rrRiskEl,
+    rrLev: rrLevEl,
+};
+const isBox = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'checkbox';
+function saveSettings(): void {
+    const out = Object.fromEntries(Object.entries(settingInputs).map(([k, e]) => [k, isBox(e) ? String(e.checked) : e.value]));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(out));
+}
+rrRatioEl.value = String(RR_DEFAULTS.ratio);
+rrStopEl.value = String(RR_DEFAULTS.stopX);
+rrAtrEl.value = String(RR_DEFAULTS.atrLen);
+rrRiskEl.value = String(RR_DEFAULTS.riskPct);
+rrLevEl.value = String(RR_DEFAULTS.maxLeverage);
 try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Record<string, string>;
-    for (const [k, el] of Object.entries(settingInputs)) if (saved[k] != null) el.value = saved[k]!;
+    for (const [k, el] of Object.entries(settingInputs)) {
+        if (saved[k] == null) continue;
+        if (isBox(el)) el.checked = saved[k] === 'true';
+        else el.value = saved[k]!;
+    }
 } catch {
     /* ignore a corrupt entry */
 }
+function syncRiskReward(): void {
+    document.querySelector('.bt-rr')!.classList.toggle('off', !rrOnEl.checked);
+    qtyPctEl.disabled = rrOnEl.checked;
+    compareBtn.textContent = rrOnEl.checked ? 'Compare ratios' : 'Compare all 10';
+}
+syncRiskReward();
+rrOnEl.addEventListener('change', syncRiskReward);
 for (const el of Object.values(settingInputs)) {
-    el.addEventListener('change', () =>
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(Object.fromEntries(Object.entries(settingInputs).map(([k, e]) => [k, e.value])))),
-    );
+    el.addEventListener('change', saveSettings);
     el.addEventListener('keydown', (e) => e.stopPropagation());
 }
+
+/** Fixed risk:reward settings from the form, or null when the mode is off. */
+function riskReward(ratio?: number): RiskRewardOptions | null {
+    if (!rrOnEl.checked) return null;
+    const n = (el: HTMLInputElement, def: number, min: number) => {
+        const v = Number(el.value);
+        return el.value.trim() !== '' && Number.isFinite(v) && v >= min ? v : def;
+    };
+    return {
+        ratio: ratio ?? n(rrRatioEl, RR_DEFAULTS.ratio, 0.1),
+        stopX: n(rrStopEl, RR_DEFAULTS.stopX, 0.05),
+        atrLen: Math.round(n(rrAtrEl, RR_DEFAULTS.atrLen, 1)),
+        riskPct: n(rrRiskEl, RR_DEFAULTS.riskPct, 0.01),
+        maxLeverage: n(rrLevEl, RR_DEFAULTS.maxLeverage, 1),
+    };
+}
+
+/** The script and declaration overrides to run: as written, or rewritten for fixed risk:reward. */
+function prepare(source: string, ratio?: number): { script: string; props: Record<string, number | string>; rr: RiskRewardOptions | null } {
+    const rr = riskReward(ratio);
+    if (!rr) return { script: source, props: propOverrides(), rr };
+    return { script: applyRiskReward(source, rr), props: { ...propOverrides(), ...riskRewardProps(rr) }, rr };
+}
+let lastRR: RiskRewardOptions | null = null;
 
 function setStatus(text: string, kind: '' | 'ok' | 'error' = '') {
     statusEl.textContent = text;
@@ -99,7 +163,7 @@ function propOverrides(): Record<string, number | string> {
     const qty = n(qtyPctEl);
     const comm = n(commissionEl);
     if (capital != null && Number.isFinite(capital)) props.initial_capital = capital;
-    if (qty != null && Number.isFinite(qty)) {
+    if (qty != null && Number.isFinite(qty) && !rrOnEl.checked) {
         props.default_qty_type = 'percent_of_equity';
         props.default_qty_value = qty;
     }
@@ -173,7 +237,9 @@ async function runBacktest(): Promise<void> {
         await chart.ready();
         setStatus('Compiling and running the strategy…');
 
-        const result = await chart.runScript(source, { language: 'pine', props: propOverrides() });
+        const prep = prepare(source);
+        lastRR = prep.rr;
+        const result = await chart.runScript(prep.script, { language: 'pine', props: prep.props });
         if (!result.ok || !result.run) {
             setStatus(`Error: ${result.error?.message ?? 'the script failed to run.'}`, 'error');
             return;
@@ -235,12 +301,30 @@ interface CompareRow {
     error?: string;
 }
 let compareRows: CompareRow[] = [];
+/** Fixed risk:reward sweep: per strategy, one result per ratio in RR_SWEEP. */
+let sweepRows: (BacktestMetrics | null)[][] = [];
 
-/** Run every built-in strategy on the loaded candles and tabulate the results. */
-async function compareAll(): Promise<CompareRow[]> {
+async function runOne(source: string, ratio?: number): Promise<BacktestMetrics> {
+    const prep = prepare(source, ratio);
+    const res = await chart.runScript(prep.script, { language: 'pine', props: prep.props });
+    try {
+        if (!res.ok || !res.run) throw new Error(res.error?.message ?? 'failed to run');
+        return computeMetrics(res.run.strategy, await res.run.trades());
+    } finally {
+        res.remove();
+    }
+}
+
+/**
+ * Run every built-in strategy on the loaded candles and tabulate the results. With fixed
+ * risk:reward on, each one runs once per reward ratio in RR_SWEEP.
+ */
+async function compareAll(): Promise<CompareRow[] | (BacktestMetrics | null)[][]> {
     if (!chart) return [];
     compareBtn.disabled = runBtn.disabled = true;
+    const sweep = rrOnEl.checked;
     compareRows = [];
+    sweepRows = [];
     showTab('compare');
     try {
         const bars = Number(barsEl.value) || 35000;
@@ -249,19 +333,33 @@ async function compareAll(): Promise<CompareRow[]> {
             await chart.setMarket({ bars });
         }
         await chart.ready();
+        const m = chart.market;
         for (const [i, st] of STRATEGIES.entries()) {
-            setStatus(`Comparing: running ${i + 1} of ${STRATEGIES.length}, “${st.name}”…`);
-            renderCompare(i);
-            const res = await chart.runScript(st.source, { language: 'pine', props: propOverrides() });
-            try {
-                if (!res.ok || !res.run) compareRows.push({ name: st.name, metrics: null, error: res.error?.message ?? 'failed to run' });
-                else compareRows.push({ name: st.name, metrics: computeMetrics(res.run.strategy, await res.run.trades()) });
-            } finally {
-                res.remove();
+            if (!sweep) {
+                setStatus(`Comparing: running ${i + 1} of ${STRATEGIES.length}, “${st.name}”…`);
+                renderCompare(i);
+                try {
+                    compareRows.push({ name: st.name, metrics: await runOne(st.source) });
+                } catch (e) {
+                    compareRows.push({ name: st.name, metrics: null, error: e instanceof Error ? e.message : String(e) });
+                }
+                continue;
+            }
+            const row: (BacktestMetrics | null)[] = [];
+            sweepRows.push(row);
+            for (const ratio of RR_SWEEP) {
+                setStatus(`Comparing ratios: “${st.name}” at 1:${ratio} (${i * RR_SWEEP.length + row.length + 1} of ${STRATEGIES.length * RR_SWEEP.length})…`);
+                renderSweep();
+                row.push(await runOne(st.source, ratio).catch(() => null));
             }
         }
+        if (sweep) {
+            renderSweep();
+            const best = sweepRows.filter((r) => Math.max(...r.map((x) => x?.netPnl ?? -Infinity)) > 0).length;
+            setStatus(`Compared ${RR_SWEEP.length} reward ratios for ${STRATEGIES.length} strategies on ${m.symbol ?? ''} ${tfLabel(m.timeframe)}: ${best} profitable at one ratio or more. Click a cell to load it.`, 'ok');
+            return sweepRows;
+        }
         renderCompare();
-        const m = chart.market;
         const wins = compareRows.filter((r) => (r.metrics?.netPnl ?? 0) > 0).length;
         setStatus(`Compared ${STRATEGIES.length} strategies on ${m.symbol ?? ''} ${tfLabel(m.timeframe)}: ${wins} profitable. Click a row to load it.`, 'ok');
     } catch (e) {
@@ -295,15 +393,42 @@ function renderCompare(running?: number): void {
         <p class="bt-note">Each strategy runs on the candles loaded on the chart (symbol, timeframe and history from the settings). Click a row to load and chart it.</p>`;
 }
 
+function renderSweep(): void {
+    const rr = riskReward()!;
+    const head = RR_SWEEP.map((r) => `<th>1:${r}</th>`).join('');
+    const rows = STRATEGIES.map((st, i) => {
+        const row = sweepRows[i] ?? [];
+        const done = row.filter(Boolean) as BacktestMetrics[];
+        const best = done.length ? Math.max(...done.map((m) => m.roiPct)) : NaN;
+        const cells = RR_SWEEP.map((ratio, j) => {
+            if (j >= row.length) return `<td class="bt-muted">${sweepRows.length - 1 === i && j === row.length ? '…' : ''}</td>`;
+            const m = row[j];
+            if (!m) return '<td class="neg">error</td>';
+            const mark = ratio === st.rr ? ' bt-chosen' : '';
+            const top = m.roiPct === best ? ' bt-best' : '';
+            return `<td class="${signed(m.roiPct)}${mark}${top}" data-s="${i}" data-r="${ratio}" title="${m.closedTrades} trades, win rate ${m.winRate.toFixed(1)}%, profit factor ${fmtNum(m.profitFactor, 2)}, max drawdown ${m.maxDrawdownPct != null ? m.maxDrawdownPct.toFixed(1) + '%' : '—'}">${pct(m.roiPct)}<small>${m.winRate.toFixed(0)}% won</small></td>`;
+        }).join('');
+        return `<tr><td>${i + 1}</td><td>${esc(st.name)}</td>${cells}</tr>`;
+    });
+    pane('compare').innerHTML = `<table class="bt-table bt-compare bt-sweep">
+        <thead><tr><th>#</th><th>Strategy</th>${head}</tr></thead>
+        <tbody>${rows.join('')}</tbody></table>
+        <p class="bt-note">Net return at each reward ratio, with the stop ${rr.stopX}×ATR(${rr.atrLen}) and ${rr.riskPct}% of equity risked per trade. Bold = best ratio in the row, outlined = the ratio the strategy uses by default. A trade ends only at its stop or target. Click a cell to load that strategy at that ratio. Choosing the best ratio on the same candles flatters it: check it on another symbol or period too.</p>`;
+}
+
 compareBtn.addEventListener('click', () => void compareAll());
 pane('compare').addEventListener('click', (e) => {
-    const tr = (e.target as HTMLElement).closest<HTMLTableRowElement>('tr[data-s]');
+    const tr = (e.target as HTMLElement).closest<HTMLElement>('[data-s]');
     if (!tr) return;
     loadStrategy(Number(tr.dataset.s));
+    if (tr.dataset.r) {
+        rrRatioEl.value = tr.dataset.r;
+        saveSettings();
+    }
     showTab('overview');
     void runBacktest();
 });
-(window as unknown as { compareAll: typeof compareAll }).compareAll = compareAll;
+Object.assign(window as object, { compareAll, applyRiskReward, trades: () => lastTrades });
 
 // ── rendering ──────────────────────────────────────────────────────────────────────
 
@@ -389,6 +514,7 @@ function renderOverview(m: BacktestMetrics, run: ScriptRun): void {
             ${row('CAGR', m.cagr != null && Number.isFinite(m.cagr) ? pct(m.cagr) : '—')}
             ${row('Period', m.firstTime != null ? `${fmtTime(m.firstTime).slice(0, 10)} → ${fmtTime(m.lastTime!).slice(0, 10)}` : '—')}
         </div>
+        ${lastRR ? `<p class="bt-note">Fixed risk:reward: entries on the script's signals while flat, stop-loss ${lastRR.stopX}×ATR(${lastRR.atrLen}) from the entry, target ${lastRR.ratio}× the stop distance (1:${lastRR.ratio}), ${lastRR.riskPct}% of equity risked per trade (at most ${lastRR.maxLeverage}× leverage). The script's own exits are switched off.</p>` : ''}
         ${marginNote(lastTrades)}
         <p class="bt-note">Results are simulated on the loaded candles with orders filled at bar prices, like TradingView's Strategy Tester. Past results do not guarantee future returns.</p>`;
 }
