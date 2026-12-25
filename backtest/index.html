@@ -49,6 +49,15 @@
             </select>
           </label>
         </fieldset>
+        <fieldset class="bt-settings bt-rr">
+          <legend><label class="bt-check"><input id="rrOn" type="checkbox" /> Fixed risk : reward</label></legend>
+          <label>Reward ratio (1 : R) <input id="rrRatio" type="number" min="0.1" step="0.5" /></label>
+          <label>Risk % per trade <input id="rrRisk" type="number" min="0.01" step="0.25" /></label>
+          <label>Stop-loss, × ATR <input id="rrStop" type="number" min="0.05" step="0.25" /></label>
+          <label>ATR length <input id="rrAtr" type="number" min="1" step="1" /></label>
+          <label>Max leverage <input id="rrLev" type="number" min="1" step="1" /></label>
+          <p class="bt-rr-note">Every trade: stop at the ATR distance, target R times as far, sized to lose the risk % at the stop. Signals are taken only while flat; the script's own exits are off.</p>
+        </fieldset>
         <div class="bt-actions">
           <div id="status" class="bt-status">Loading…</div>
           <button type="button" id="compare" class="secondary">Compare all 10</button>

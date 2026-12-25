@@ -20,6 +20,18 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
   chart as draggable lines. Account state is kept in the browser (localStorage).
   No real orders are sent: placing real Delta orders would need a signed API key.
 
+## Pine backtester (`/backtest/`)
+
+Runs a Pine Script strategy (v1 to v6) on up to a year of Delta candles, with TradingView-style
+stats, a trade list and an equity curve. Ten built-in 15m strategies (`src/backtest/strategies.ts`);
+"Compare all 10" runs every one on the loaded symbol.
+
+**Fixed risk : reward** (a switch under the settings) rewrites any strategy so every trade has a
+stop-loss N×ATR from the entry, a target R times as far, and a size that loses a fixed % of equity
+at the stop. The script's own exits are switched off and its signals are taken only while flat
+(`src/backtest/riskReward.ts`). With it on, "Compare ratios" runs all ten at 1:1 to 1:5, and each
+built-in strategy loads with the ratio that tested best for it.
+
 ## Strategies (`/strategies/`)
 
 100 rule-based strategies, each with a backtest that opens with one press.

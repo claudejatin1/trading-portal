@@ -11,3 +11,5 @@ export type Indicator = any;
 export declare const MapImportResolver: any;
 export type MapImportResolver = any;
 export declare const resolveImports: any;
+/** Bring a Pine script of any older version up to v5 (vendor/pinets/src/transpiler/pineToJS/v4tov5.ts). */
+export declare function convertLegacyPine(source: string): string;
