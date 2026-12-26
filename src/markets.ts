@@ -1,4 +1,4 @@
-import type { DeltaMarket, DeltaProvider } from './deltaProvider';
+import { contractSymbol, hasExpired, type DeltaMarket, type DeltaProvider } from './deltaProvider';
 import { deltaSocket } from './deltaSocket';
 
 type Json = Record<string, unknown>;
@@ -20,6 +20,13 @@ export interface Ticker {
     ask?: number;
     funding?: number;
     oiUsd?: number;
+    /** Options only: implied volatility (0.5 = 50%), greeks and the underlying's spot price. */
+    iv?: number;
+    delta?: number;
+    gamma?: number;
+    theta?: number;
+    vega?: number;
+    spot?: number;
     updatedAt: number;
 }
 
@@ -33,7 +40,10 @@ export function parseTicker(t: Json, prev?: Ticker): Ticker | null {
     const symbol = String(t.symbol ?? '');
     if (!symbol) return null;
     const quotes = (t.quotes as Json | undefined) ?? {};
-    const last = opt(t.close) ?? prev?.last;
+    const greeks = (t.greeks as Json | undefined) ?? {};
+    const isOption = /_options$/.test(String(t.contract_type ?? '')) || prev?.iv != null;
+    // An option can go days without a trade: its mark price stands in until there is one.
+    const last = isOption ? opt(t.close) || prev?.last || opt(t.mark_price) : opt(t.close) ?? prev?.last;
     if (last == null) return null;
     const open = opt(t.open) ?? prev?.open ?? last;
     return {
@@ -50,6 +60,14 @@ export function parseTicker(t: Json, prev?: Ticker): Ticker | null {
         ask: opt(quotes.best_ask) ?? prev?.ask,
         funding: opt(t.funding_rate) ?? prev?.funding,
         oiUsd: opt(t.oi_value_usd) ?? prev?.oiUsd,
+        ...(isOption && {
+            iv: opt(quotes.mark_iv) ?? opt(t.mark_vol) ?? prev?.iv,
+            delta: opt(greeks.delta) ?? prev?.delta,
+            gamma: opt(greeks.gamma) ?? prev?.gamma,
+            theta: opt(greeks.theta) ?? prev?.theta,
+            vega: opt(greeks.vega) ?? prev?.vega,
+            spot: opt(t.spot_price) ?? opt(greeks.spot) ?? prev?.spot,
+        }),
         updatedAt: Date.now(),
     };
 }
@@ -89,18 +107,59 @@ export class MarketStore {
         setTimeout(loop, 5000);
     }
 
+    private stopOption: (() => void) | null = null;
+    private option: { symbol: string; lastWs: number } | null = null;
+
+    /**
+     * Look up an option contract so it can be selected, and stream its ticker while it is
+     * live. One contract streams at a time; a contract's `-MARK` chart shares its ticker.
+     */
+    async loadOption(symbol: string): Promise<DeltaMarket> {
+        const m = await this.provider.option(symbol);
+        this.bySymbol.set(symbol, m);
+        const base = contractSymbol(symbol);
+        if (this.option?.symbol === base) return m;
+        this.unloadOption();
+        if (hasExpired(m)) return m;
+        this.bySymbol.set(base, await this.provider.option(base));
+        const mine = { symbol: base, lastWs: 0 };
+        this.option = mine;
+        const stopWs = deltaSocket.subscribe('v2/ticker', base, (msg) => {
+            mine.lastWs = Date.now();
+            this.apply(msg);
+        });
+        const poll = async () => {
+            if (this.option !== mine) return;
+            if (Date.now() - mine.lastWs > 10_000 && document.visibilityState === 'visible') {
+                const body = (await this.provider.get(`/v2/tickers/${encodeURIComponent(base)}`).catch(() => null)) as Json | null;
+                if (body?.result && this.option === mine) this.apply(body.result as Json);
+            }
+            if (this.option === mine) setTimeout(() => void poll(), 5000);
+        };
+        this.stopOption = stopWs;
+        void poll();
+        return m;
+    }
+
+    /** Stop streaming the selected option, when another market is chosen. */
+    unloadOption(): void {
+        this.stopOption?.();
+        this.stopOption = null;
+        this.option = null;
+    }
+
     onChange(fn: (changed: Set<string>) => void): () => void {
         this.listeners.add(fn);
         return () => this.listeners.delete(fn);
     }
 
     get(symbol: string): Ticker | undefined {
-        return this.tickers.get(symbol);
+        return this.tickers.get(contractSymbol(symbol));
     }
 
     /** Best known price: last trade, else mark. */
     price(symbol: string): number | undefined {
-        return this.tickers.get(symbol)?.last;
+        return this.get(symbol)?.last;
     }
 
     /** Feed a price from the chart's live bar so the ticker never lags the candles. */

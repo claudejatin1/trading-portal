@@ -13,6 +13,11 @@ Live: https://claudejatin1.github.io/trading-portal/ (deploys on push to `main`)
 - **Chart**: Vela workspace with drawing tools, indicators and the custom Pine Script editor
   (Pine v1 to v6; a script without a `//@version` line runs as v1, as on TradingView).
   Candles load from Delta's REST history and update live from the `candlestick_<res>` socket.
+- **Options** (button in the header): BTC, ETH and XAUT option chains. *Current* shows live mark
+  price, IV, delta and volume by expiry. *Expired* shows every contract that expired on a chosen
+  day, back to 28 December 2023, with what each one paid. Click a price to chart that contract
+  from traded or mark prices; the Backtest link then opens on the same contract. Data only:
+  paper trading is not available for options.
 - **Recent trades**: Delta's `all_trades` WebSocket channel. Click a trade to use its price in the
   order ticket.
 - **Paper trading**: market, limit and stop orders with leverage, TP/SL, isolated margin, fees
@@ -65,6 +70,9 @@ These are tests on past prices, not advice. No strategy is guaranteed to make mo
 - Live updates come straight from `wss://socket.india.delta.exchange` (WebSockets are not
   subject to CORS). If the socket can't connect, tickers, candles, book and trades fall back
   to REST polling.
+- Options: chains come from `/v2/tickers` (current) and `/v2/products?states=expired&expiry=YYYY-MM-DD`
+  (expired). A contract is written as on Delta, `C-BTC-51800-251226` (call or put, underlying, strike,
+  expiry as DDMMYY). `-MARK` on the end is this portal's own way to ask for mark-price candles.
 
 ## Develop
 
