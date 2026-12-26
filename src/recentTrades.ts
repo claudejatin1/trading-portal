@@ -42,6 +42,7 @@ export class RecentTrades {
     private lastWs = 0;
     private pollTimer: ReturnType<typeof setTimeout> | null = null;
     private queued = false;
+    private ended = false;
     onPickPrice: (price: number) => void = () => {};
 
     constructor(
@@ -54,14 +55,19 @@ export class RecentTrades {
         });
     }
 
-    setMarket(symbol: string, tick: number): void {
+    /** `ended`: the contract has expired, so there is no feed to wait for. */
+    setMarket(symbol: string, tick: number, ended = false): void {
         if (symbol === this.symbol) return;
+        this.ended = ended;
         this.stop?.();
         this.symbol = symbol;
         this.tick = tick;
         this.trades = [];
         this.lastWs = 0;
         this.render();
+        if (this.pollTimer) clearTimeout(this.pollTimer);
+        this.stop = null;
+        if (ended) return;
         this.stop = deltaSocket.subscribe('all_trades', symbol, (m) => {
             this.lastWs = Date.now();
             const snapshot = Array.isArray(m.trades);
@@ -69,7 +75,6 @@ export class RecentTrades {
             this.trades = (snapshot ? parsed : [...parsed, ...this.trades]).slice(0, MAX_TRADES);
             this.queue();
         });
-        if (this.pollTimer) clearTimeout(this.pollTimer);
         this.pollTimer = setTimeout(() => this.poll(symbol), 2500);
     }
 
@@ -110,6 +115,6 @@ export class RecentTrades {
                           `<div class="tr-row ${t.side}" data-price="${t.price}"><span>${fmt(t.price)}</span><span>${size(t.size)}</span><span>${new Date(t.time).toLocaleTimeString([], { hour12: false })}</span></div>`,
                   )
                   .join('')
-            : `<div class="empty">Waiting for trades…</div>`;
+            : `<div class="empty">${this.ended ? 'This contract has expired. Its price history is on the chart.' : 'Waiting for trades…'}</div>`;
     }
 }

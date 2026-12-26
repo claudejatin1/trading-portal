@@ -2,7 +2,7 @@ import './styles.css';
 import { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { PineEngine } from '@luxalgo/vela-pinets';
 import type { ScriptRun, ScriptRunResult, StrategyTrade, Vela } from '@luxalgo/vela';
-import { DeltaProvider } from '../deltaProvider';
+import { DeltaProvider, chartSymbol, isOptionSymbol } from '../deltaProvider';
 import { STRATEGIES } from './strategies';
 import { computeMetrics, equityCurve, tradePct, type BacktestMetrics, type EquityPoint } from './metrics';
 
@@ -124,15 +124,19 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>('.bt-tabs button'
 const delta = new DeltaProvider(['https://api.india.delta.exchange', apiBase + '/delta']);
 const engines = { pine: () => new PineEngine() };
 let chart: Vela;
+/** The chart's symbol without the `delta:` that option contracts carry. */
+const marketName = (symbol: string | undefined) => (symbol ?? '').replace(/^delta:/i, '');
 
 async function start(): Promise<void> {
     const bars = Number(barsEl.value) || 35000;
     const markets = await delta.markets();
     const hash = decodeURIComponent(location.hash.slice(1)).toUpperCase();
-    const symbol = [hash, 'BTCUSD'].find((s) => s && markets.some((m) => m.symbol === s)) ?? markets[0]!.symbol;
+    // Option contracts, live or expired, are not in the market list: look the one asked for up.
+    const option = isOptionSymbol(hash) ? await delta.option(hash).catch(() => null) : null;
+    const symbol = option?.symbol ?? [hash, 'BTCUSD'].find((s) => s && markets.some((m) => m.symbol === s)) ?? markets[0]!.symbol;
     const ws = new VelaWorkspace('#chart', {
         layout: false,
-        symbol,
+        symbol: chartSymbol(symbol),
         timeframe: '15',
         bars,
         theme: 'dark',
@@ -220,7 +224,7 @@ async function showRun(run: ScriptRun): Promise<void> {
     const m = chart.market;
     const warn = run.warnings.length ? `\nWarnings: ${run.warnings.map((w) => w.message).join('; ')}` : '';
     setStatus(
-        `${run.title}: ${metrics.closedTrades} closed trade${metrics.closedTrades === 1 ? '' : 's'} on ${m.symbol ?? ''} ${tfLabel(m.timeframe)}, ${run.bar + 1} bars.${warn}`,
+        `${run.title}: ${metrics.closedTrades} closed trade${metrics.closedTrades === 1 ? '' : 's'} on ${marketName(m.symbol)} ${tfLabel(m.timeframe)}, ${run.bar + 1} bars.${warn}`,
         metrics.closedTrades || metrics.openTrades ? 'ok' : '',
     );
 }
@@ -263,7 +267,7 @@ async function compareAll(): Promise<CompareRow[]> {
         renderCompare();
         const m = chart.market;
         const wins = compareRows.filter((r) => (r.metrics?.netPnl ?? 0) > 0).length;
-        setStatus(`Compared ${STRATEGIES.length} strategies on ${m.symbol ?? ''} ${tfLabel(m.timeframe)}: ${wins} profitable. Click a row to load it.`, 'ok');
+        setStatus(`Compared ${STRATEGIES.length} strategies on ${marketName(m.symbol)} ${tfLabel(m.timeframe)}: ${wins} profitable. Click a row to load it.`, 'ok');
     } catch (e) {
         setStatus(`Error: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {

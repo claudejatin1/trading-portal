@@ -15,6 +15,7 @@
         <div class="pair-last" id="pair-last">–</div>
         <dl class="pair-stats" id="pair-stats"></dl>
       </div>
+      <button type="button" class="nav-link" id="options-btn" aria-haspopup="dialog" aria-expanded="false" title="Current and expired option contracts">Options</button>
       <a class="nav-link" id="strategies-link" href="strategies/" title="100 ready strategies, each with its own backtest">Strategies</a>
       <a class="nav-link" id="backtest-link" href="backtest/" title="Backtest Pine Script strategies on this market">Backtest</a>
       <div class="status" id="status"><i></i><span>Connecting…</span></div>
@@ -39,6 +40,8 @@
       <div class="markets-foot" id="markets-count"></div>
     </div>
 
+    <div class="panel markets options" id="options-pop" role="dialog" aria-label="Options" hidden></div>
+
     <main class="layout">
       <section class="chart-wrap">
         <div id="chart"></div>
@@ -49,6 +52,7 @@
         <h2 class="side-title">Recent trades</h2>
         <div class="side-pane" id="trades"></div>
 
+        <div class="contract" id="contract" hidden></div>
         <form class="ticket" id="ticket" autocomplete="off">
           <div class="ticket-sides">
             <button type="button" data-side="buy" class="buy on">Buy / Long</button>

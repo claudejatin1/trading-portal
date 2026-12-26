@@ -1,13 +1,14 @@
 import './styles.css';
 import { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { PineEngine } from '@luxalgo/vela-pinets';
-import { DeltaProvider, describe, type DeltaMarket } from './deltaProvider';
+import { DeltaProvider, chartSymbol, contractSymbol, describe, hasExpired, isMarkSymbol, isOptionSymbol, type DeltaMarket } from './deltaProvider';
 import { deltaSocket } from './deltaSocket';
 import { MarketStore, type Ticker } from './markets';
 import { PaperBroker, formatMoney, formatPrice, signedMoney, type Instrument, type OrderType, type Side } from './broker';
 import { RecentTrades } from './recentTrades';
 import { TradeLinesController } from './tradeLines';
 import { installPineEditor } from './pineEditor';
+import { OptionsPanel, contractDetails } from './options';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -101,13 +102,17 @@ async function boot(): Promise<void> {
     }
     const hash = decodeURIComponent(location.hash.slice(1)).toUpperCase();
     const saved = localStorage.getItem(SYM_KEY) ?? '';
+    for (const s of new Set([hash, saved])) {
+        if (!isOptionSymbol(s)) continue;
+        if (await store.loadOption(s).then(() => true, () => false)) break;
+    }
     active = [hash, saved, 'BTCUSD'].find((s) => s && store.bySymbol.has(s)) ?? store.markets[0]!.symbol;
 
     ws = new VelaWorkspace('#chart', {
         layout: false,
         // Full screen keeps the toolbars, drawing tools and panels; the page enlarges the chart.
         fullscreenKeepsChrome: true,
-        symbol: active,
+        symbol: chartSymbol(active),
         timeframe: '15',
         theme: 'dark',
         live: true,
@@ -121,8 +126,14 @@ async function boot(): Promise<void> {
     lines = new TradeLinesController(ws.chart, $('#chart'), broker);
     // The chart's own symbol search can switch markets too: follow it.
     ws.on('state:changed', () => {
-        const sym = ws.active.symbol.replace(/^.*:/, '').toUpperCase();
-        if (sym && sym !== active && store.bySymbol.has(sym)) select(sym, false);
+        const raw = ws.active.symbol;
+        const sym = raw.replace(/^.*:/, '').toUpperCase();
+        if (!sym || sym === active) return;
+        if (isOptionSymbol(sym)) {
+            // Typed without the provider name, the chart can't find the contract by itself.
+            if (!raw.includes(':')) ws.active.setSymbol(chartSymbol(sym));
+            void selectOption(sym, false);
+        } else if (store.bySymbol.has(sym)) select(sym, false);
     });
     // Vela's full screen only hides its own bars and keeps the size of its container, so
     // the page makes the chart cover the window (and the screen, where the browser allows).
@@ -173,20 +184,39 @@ trades.onPickPrice = (p) => {
     renderTicket();
 };
 
+/** Load an option contract, then select it. A later choice made meanwhile wins. */
+let optionRequest = 0;
+async function selectOption(symbol: string, moveChart = true): Promise<void> {
+    const id = ++optionRequest;
+    try {
+        await store.loadOption(symbol);
+    } catch (e) {
+        if (id === optionRequest) toast(`Could not load ${symbol}: ${e instanceof Error ? e.message : String(e)}`, 'bad');
+        return;
+    }
+    if (id === optionRequest) select(symbol, moveChart);
+}
+
 function select(symbol: string, moveChart = true): void {
     const m = store.bySymbol.get(symbol);
     if (!m) return;
+    const isOption = m.kind === 'option';
+    optionRequest++;
+    if (!isOption) store.unloadOption();
     const changed = symbol !== active || !broker.activeSymbol;
     active = symbol;
     broker.activeSymbol = symbol;
     $<HTMLAnchorElement>('#backtest-link').href = `backtest/#${encodeURIComponent(symbol)}`;
-    $<HTMLAnchorElement>('#strategies-link').href = `strategies/?symbol=${encodeURIComponent(symbol)}`;
-    if (moveChart && ws.active.symbol.replace(/^.*:/, '').toUpperCase() !== symbol) ws.active.setSymbol(symbol);
+    $<HTMLAnchorElement>('#strategies-link').href = `strategies/?symbol=${encodeURIComponent(isOption ? `${m.baseAsset}USD` : symbol)}`;
+    if (moveChart && ws.active.symbol.replace(/^.*:/, '').toUpperCase() !== symbol) ws.active.setSymbol(chartSymbol(symbol));
     localStorage.setItem(SYM_KEY, symbol);
     history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(symbol)}`);
     document.title = `${symbol} · Trading Portal`;
     for (const row of rowEls.values()) row.classList.toggle('active', row.dataset.sym === symbol);
-    trades.setMarket(symbol, m.tickSize ?? 0.01);
+    trades.setMarket(contractSymbol(symbol), m.tickSize ?? 0.01, hasExpired(m));
+    $('#ticket').hidden = isOption;
+    $('#contract').hidden = !isOption;
+    options.setActive(symbol);
     if (changed) {
         const last = store.price(symbol);
         priceIn.value = ticket.type !== 'market' && last != null ? String(broker.roundPrice(last, symbol)) : '';
@@ -213,6 +243,7 @@ let lastHeaderPrice = NaN;
 function renderHeader(): void {
     const t = store.get(active);
     const m = store.bySymbol.get(active);
+    if (m?.option) return renderOptionHeader(m, t);
     if (!t || !m) return;
     const tick = m.tickSize ?? 0.01;
     const lastEl = $('#pair-last');
@@ -231,6 +262,26 @@ function renderHeader(): void {
         if (t.oiUsd != null) stats.push(['Open interest', compactUsd(t.oiUsd)]);
     }
     $('#pair-stats').innerHTML = stats.map(([k, v, c]) => `<div><dt>${k}</dt><dd class="${c ?? ''}">${esc(v)}</dd></div>`).join('');
+}
+
+function renderOptionHeader(m: DeltaMarket, t: Ticker | undefined): void {
+    const o = m.option!;
+    const tick = m.tickSize ?? 0.01;
+    const ended = hasExpired(m);
+    const price = ended ? o.settled : isMarkSymbol(m.symbol) ? t?.mark : t?.last;
+    const lastEl = $('#pair-last');
+    lastEl.textContent = price != null ? formatPrice(price, tick) : '–';
+    lastEl.className = 'pair-last';
+    const stats: [string, string][] = ended
+        ? [['Settled at', o.settled != null ? formatPrice(o.settled, tick) : 'Settling'], ['Status', 'Expired']]
+        : [
+              ['Mark', t?.mark != null ? formatPrice(t.mark, tick) : '–'],
+              ['IV', t?.iv != null ? `${(t.iv * 100).toFixed(1)}%` : '–'],
+              ['Delta', t?.delta != null ? t.delta.toFixed(3) : '–'],
+              ['24h volume', compactUsd(t?.turnoverUsd ?? NaN)],
+          ];
+    $('#pair-stats').innerHTML = stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
+    $('#contract').innerHTML = contractDetails(m, t);
 }
 
 function compactUsd(n: number, digits = 2): string {
@@ -311,6 +362,16 @@ document.addEventListener('pointerdown', (e) => {
 });
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !marketsPop.hidden) setMarketsOpen(false);
+});
+
+// ── options ──────────────────────────────────────────────────────────────────────────
+
+const options = new OptionsPanel(delta, $('#options-btn'), $('#options-pop'), (sym) => void selectOption(sym));
+$('#contract').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-price-type]');
+    if (!b) return;
+    const base = contractSymbol(active);
+    void selectOption(b.dataset.priceType === 'mark' ? `${base}-MARK` : base);
 });
 
 const prevPx = new Map<string, number>();
@@ -418,7 +479,7 @@ function onTickers(changed: Set<string>): void {
         const p = store.price(sym);
         if (p != null) broker.onPrice(sym, p);
     }
-    if (changed.has(active)) {
+    if (changed.has(contractSymbol(active))) {
         renderHeader();
         renderTicket();
     }
@@ -481,7 +542,7 @@ for (const el of [priceIn, qtyIn, tpIn, slIn]) el.addEventListener('input', rend
 function renderTicket(): void {
     const m = store.bySymbol.get(active);
     const inst = instrument(active);
-    if (!m || !inst) return;
+    if (!m || !inst || m.kind === 'option') return;
     const last = store.price(active) ?? NaN;
     const price = ticket.type === 'market' ? last : Number(priceIn.value) || last;
     const qty = Number(qtyIn.value) || 0;

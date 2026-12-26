@@ -13,10 +13,10 @@ interface Bar {
 
 type Json = Record<string, unknown>;
 
-/** A tradable Delta Exchange India market (perpetual or spot) from `/v2/products`. */
+/** A Delta Exchange India market (perpetual, spot or option contract) from `/v2/products`. */
 export interface DeltaMarket {
     symbol: string;
-    kind: 'perp' | 'spot';
+    kind: 'perp' | 'spot' | 'option';
     description?: string;
     baseAsset?: string;
     quoteAsset?: string;
@@ -26,7 +26,40 @@ export interface DeltaMarket {
     /** Max leverage allowed, from `initial_margin` (%). */
     maxLeverage?: number;
     takerFee?: number;
+    /** Set on option contracts only. */
+    option?: OptionTerms;
 }
+
+export interface OptionTerms {
+    type: 'call' | 'put';
+    strike: number;
+    /** Listing and settlement times, epoch ms. */
+    launch: number;
+    expiry: number;
+    /** What the contract paid out per unit of the underlying; null until it has settled. */
+    settled: number | null;
+}
+
+/**
+ * `C-BTC-51800-251226`: call or put, underlying, strike, expiry as DDMMYY. The portal adds
+ * `-MARK` for a chart of Delta's mark price instead of traded prices.
+ */
+const OPTION_RE = /^([CP])-([A-Z0-9]+)-(\d+(?:\.\d+)?)-(\d{2})(\d{2})(\d{2})(-MARK)?$/;
+export const isOptionSymbol = (symbol: string): boolean => OPTION_RE.test(symbol);
+export const isMarkSymbol = (symbol: string): boolean => isOptionSymbol(symbol) && symbol.endsWith('-MARK');
+/** The symbol Delta knows: without the portal's `-MARK` ending. */
+export const contractSymbol = (symbol: string): string => (isMarkSymbol(symbol) ? symbol.slice(0, -'-MARK'.length) : symbol);
+/**
+ * The symbol to give the chart. Option contracts are not in the provider's symbol list, which
+ * the chart checks bare symbols against, so they name the provider outright.
+ */
+export const chartSymbol = (symbol: string): string => (isOptionSymbol(symbol) ? `delta:${symbol}` : symbol);
+/** Expiry day of an option symbol as `YYYY-MM-DD`. */
+export function expiryDay(symbol: string): string {
+    const m = OPTION_RE.exec(symbol);
+    return m ? `20${m[6]}-${m[5]}-${m[4]}` : '';
+}
+export const hasExpired = (m: DeltaMarket): boolean => !!m.option && (m.option.settled != null || m.option.expiry <= Date.now());
 
 const TRADABLE_TYPES: Record<string, DeltaMarket['kind']> = { perpetual_futures: 'perp', spot: 'spot' };
 
@@ -95,6 +128,35 @@ export function parseProducts(body: unknown): DeltaMarket[] {
     return out;
 }
 
+/** An option contract from `/v2/products`, live or expired. */
+export function parseOption(raw: unknown): DeltaMarket | null {
+    const p = raw as Json | null;
+    const symbol = String(p?.symbol ?? '');
+    if (!p || !isOptionSymbol(symbol)) return null;
+    const strike = num(p.strike_price);
+    const expiry = Date.parse(String(p.settlement_time));
+    if (!Number.isFinite(strike) || !Number.isFinite(expiry)) return null;
+    const im = num(p.initial_margin);
+    const launch = Date.parse(String(p.launch_time));
+    return {
+        symbol,
+        kind: 'option',
+        contractValue: num(p.contract_value) || 1,
+        maxLeverage: im > 0 ? Math.round(100 / im) : undefined,
+        takerFee: p.taker_commission_rate != null ? num(p.taker_commission_rate) : undefined,
+        baseAsset: (p.underlying_asset as Json | undefined)?.symbol as string | undefined,
+        quoteAsset: (p.quoting_asset as Json | undefined)?.symbol as string | undefined,
+        tickSize: p.tick_size != null ? num(p.tick_size) : undefined,
+        option: {
+            type: symbol.startsWith('C') ? 'call' : 'put',
+            strike,
+            launch: Number.isFinite(launch) ? launch : 0,
+            expiry,
+            settled: p.state === 'expired' && p.settlement_price != null ? num(p.settlement_price) : null,
+        },
+    };
+}
+
 export function parseCandles(body: unknown): Bar[] {
     const list = (body as Json)?.result;
     if (!Array.isArray(list)) return [];
@@ -123,7 +185,7 @@ function dedupeSorted(bars: Bar[]): Bar[] {
 }
 
 /**
- * Vela data provider for Delta Exchange India perpetual futures:
+ * Vela data provider for Delta Exchange India perpetuals, spot pairs and options:
  * - markets from `GET {base}/v2/products?contract_types=perpetual_futures`
  * - candles from `GET {base}/v2/history/candles?resolution&symbol&start&end` (seconds)
  *
@@ -168,6 +230,39 @@ export class DeltaProvider implements DataProvider {
         return this.marketsPromise;
     }
 
+    private readonly options = new Map<string, Promise<DeltaMarket>>();
+
+    /** One option contract, live or expired. Rejects if Delta doesn't know it. */
+    option(symbol: string): Promise<DeltaMarket> {
+        const base = contractSymbol(symbol);
+        let p = this.options.get(base);
+        if (!p) {
+            p = this.get(`/v2/products/${encodeURIComponent(base)}`).then((body) => {
+                const m = parseOption((body as Json)?.result);
+                if (!m) throw new Error(`${base} is not an option contract on Delta Exchange India`);
+                return m;
+            });
+            this.options.set(base, p);
+            p.catch(() => this.options.delete(base));
+        }
+        return isMarkSymbol(symbol) ? p.then((m) => ({ ...m, symbol })) : p;
+    }
+
+    /** Every contract on `underlying` that expired on `day` (`YYYY-MM-DD`). */
+    async expiredOptions(underlying: string, day: string): Promise<DeltaMarket[]> {
+        const q = new URLSearchParams({
+            contract_types: 'call_options,put_options',
+            states: 'expired',
+            page_size: '1000',
+            underlying_asset_symbols: underlying,
+            expiry: day,
+        });
+        const list = ((await this.get(`/v2/products?${q}`)) as Json)?.result;
+        const out = (Array.isArray(list) ? list : []).map(parseOption).filter((m): m is DeltaMarket => !!m);
+        for (const m of out) this.options.set(m.symbol, Promise.resolve(m));
+        return out;
+    }
+
     async listSymbols(): Promise<SymbolDescriptor[]> {
         try {
             return (await this.markets()).map((m) => ({
@@ -182,9 +277,12 @@ export class DeltaProvider implements DataProvider {
     }
 
     async getSymbolInfo(ticker: string): Promise<SymbolInfo | undefined> {
-        const m = (await this.markets().catch(() => [] as DeltaMarket[])).find((x) => x.symbol === ticker.toUpperCase());
+        const symbol = ticker.toUpperCase();
+        const m = isOptionSymbol(symbol)
+            ? await this.option(symbol).catch(() => undefined)
+            : (await this.markets().catch(() => [] as DeltaMarket[])).find((x) => x.symbol === symbol);
         return {
-            ticker: ticker.toUpperCase(),
+            ticker: symbol,
             description: m ? describe(m) : undefined,
             type: 'crypto',
             timezone: 'Etc/UTC',
@@ -203,7 +301,14 @@ export class DeltaProvider implements DataProvider {
         const symbol = ticker.toUpperCase();
         const step = RES_SEC[resolution]!;
         let end = Math.floor((range.to ?? Date.now()) / 1000);
-        const fromSec = range.from != null ? Math.floor(range.from / 1000) : null;
+        let fromSec = range.from != null ? Math.floor(range.from / 1000) : null;
+        // An option only has candles between its listing and its expiry.
+        const opt = isOptionSymbol(symbol) ? (await this.option(symbol).catch(() => undefined))?.option : undefined;
+        if (opt) {
+            end = Math.min(end, Math.floor(opt.expiry / 1000));
+            fromSec = Math.max(fromSec ?? 0, Math.floor(opt.launch / 1000));
+            if (end < fromSec - step) return [];
+        }
         const wanted = range.limit ?? (fromSec != null ? Math.ceil((end - fromSec) / step) + 1 : DEFAULT_BARS);
         const out: Bar[] = [];
 
@@ -213,7 +318,7 @@ export class DeltaProvider implements DataProvider {
                 const count = Math.min(PAGE_LIMIT, Math.max(1, wanted - out.length));
                 let start = end - count * step;
                 if (fromSec != null) start = Math.max(start, fromSec - step);
-                const q = new URLSearchParams({ resolution, symbol, start: String(start), end: String(end) });
+                const q = new URLSearchParams({ resolution, symbol: isMarkSymbol(symbol) ? `MARK:${contractSymbol(symbol)}` : symbol, start: String(start), end: String(end) });
                 const bars = parseCandles(await this.get(`/v2/history/candles?${q}`));
                 if (!bars.length) break;
                 out.push(...bars);
@@ -238,8 +343,29 @@ export class DeltaProvider implements DataProvider {
         const resolution = TF_TO_RES[timeframe] ?? TF_TO_RES[timeframe.toUpperCase()];
         if (!resolution) return () => {};
         const symbol = ticker.toUpperCase();
+        if (isOptionSymbol(symbol)) return this.subscribeOption(symbol, timeframe, onBar);
+        return this.stream(symbol, timeframe, resolution, onBar);
+    }
+
+    /** An expired contract never changes, so only a live one gets a feed. */
+    private subscribeOption(symbol: string, timeframe: string, onBar: (bar: Bar) => void): () => void {
+        const resolution = TF_TO_RES[timeframe] ?? TF_TO_RES[timeframe.toUpperCase()]!;
+        let stop: (() => void) | null = null;
+        let stopped = false;
+        this.option(symbol)
+            .then((m) => {
+                if (!stopped && !hasExpired(m)) stop = this.stream(symbol, timeframe, resolution, onBar);
+            })
+            .catch(() => {});
+        return () => {
+            stopped = true;
+            stop?.();
+        };
+    }
+
+    private stream(symbol: string, timeframe: string, resolution: string, onBar: (bar: Bar) => void): () => void {
         let lastWs = 0;
-        const stopWs = deltaSocket.subscribe(`candlestick_${resolution}`, symbol, (m) => {
+        const stopWs = deltaSocket.subscribe(`candlestick_${resolution}`, isMarkSymbol(symbol) ? `MARK:${contractSymbol(symbol)}` : symbol, (m) => {
             const start = num(m.candle_start_time ?? m.start_time ?? m.time);
             if (!Number.isFinite(start)) return;
             // candle_start_time is in microseconds.
@@ -288,6 +414,11 @@ export class DeltaProvider implements DataProvider {
 }
 
 export function describe(m: DeltaMarket): string {
+    if (m.option) {
+        const day = new Date(m.option.expiry).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+        const kind = m.option.type === 'call' ? 'Call' : 'Put';
+        return `${m.baseAsset ?? ''} ${m.option.strike.toLocaleString('en-US')} ${kind}, ${day}${isMarkSymbol(m.symbol) ? ' (mark price)' : ''}`;
+    }
     const pair = m.baseAsset && m.quoteAsset ? `${m.baseAsset} / ${m.quoteAsset}` : m.symbol;
     return `${pair} ${m.kind === 'spot' ? 'Spot' : 'Perpetual'}`;
 }
